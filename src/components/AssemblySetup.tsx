@@ -180,13 +180,23 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
       onChange={(e) => set5({ enable_subtitles: e.target.checked })} />
     {t("Burn subtitles into the video")}
   </label>;
-  const openingHint = opening.enabled && <p className="field-hint setup-note">
-    {t(brief
-      ? "Opening: Agent designs it from the quote, the background chosen in Visuals and the opening recording."
-      : opening.rendered
-      ? "Opening: the quote over the chosen background is rendered and reused until either changes."
-      : "Opening: the quote is drawn over the background chosen in Visuals when the video is made. The first render takes a few minutes.")}
-  </p>;
+  const hideOpeningQuote = Boolean(step5.hide_opening_quote_text);
+  const openingHint = opening.enabled && <>
+    {!brief && <label className="checkbox">
+      <input type="checkbox" disabled={disabled} checked={hideOpeningQuote}
+        onChange={(e) => set5({ hide_opening_quote_text: e.target.checked })} />
+      {t("Hide opening quote text")}
+    </label>}
+    <p className="field-hint setup-note">
+      {t(brief
+        ? "Opening: Agent designs it from the quote, the background chosen in Visuals and the opening recording."
+        : hideOpeningQuote
+        ? "Opening: shows only the background image chosen in Visuals with the opening recording."
+        : opening.rendered
+        ? "Opening: the quote over the chosen background is rendered and reused until either changes."
+        : "Opening: the quote is drawn over the background chosen in Visuals when the video is made. The first render takes a few minutes.")}
+    </p>
+  </>;
   const trackField = <label className="field">
     <span>{t(brief ? "Suggested music" : "Track")}</span>
     <div className="input-action">

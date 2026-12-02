@@ -188,9 +188,16 @@ def run(request):
     if step == "5":
         values["image_size"] = params.get("video_size") or params["image_size"]
         if params.get("opening_quote", True):
-            # The opening clip is made here, from the background Visuals made and the chosen quote.
-            import opening
-            values["opening_image_path"] = str(opening.ensure(project, merged.get("motion_opening") or {}, values["image_size"]))
+            if request.get("settings", {}).get("step5", {}).get("hide_opening_quote_text"):
+                for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                    bg = project / "images" / f"opening_bg{ext}"
+                    if bg.is_file():
+                        values["opening_image_path"] = str(bg)
+                        break
+            else:
+                # The opening clip is made here, from the background Visuals made and the chosen quote.
+                import opening
+                values["opening_image_path"] = str(opening.ensure(project, merged.get("motion_opening") or {}, values["image_size"]))
         # Music the user added lives in the app's data folder, not beside the bundled tracks.
         track = str(values.get("bgm_filename") or "")
         added = Path(request.get("music_dir") or "") / track

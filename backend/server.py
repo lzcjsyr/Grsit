@@ -73,7 +73,7 @@ TYPE_REASONS = {"Visual type changed", RENDER_REASON}
 TEXT_FILES = {"raw": "raw.json", "script": "script.json", "summary": "mini_summary.json"}
 METADATA_FIELDS = ("video_titles", "cover_titles", "cover_subtitles", "golden_quotes")
 # Settings the desktop keeps for itself; the engine's configuration rejects unknown keys.
-DESKTOP_SETTINGS = {"step1": {"writing_mode", "llm_server", "llm_model"}, "step2": {"num_segments", "llm_server", "llm_model"}, "step3": {"tts_provider"}, "step6": {"cover_method"}, "step5": {"assembly_method", "agent_skill", "agent_music_mix"}}
+DESKTOP_SETTINGS = {"step1": {"writing_mode", "llm_server", "llm_model"}, "step2": {"num_segments", "llm_server", "llm_model"}, "step3": {"tts_provider"}, "step6": {"cover_method"}, "step5": {"assembly_method", "agent_skill", "agent_music_mix", "hide_opening_quote_text"}}
 # Covers are drawn by an image service from the text alone and write only cover files, so a cover job
 # runs beside the jobs that leave the text as it is: recordings, visuals and assembly.
 BESIDE_COVERS = {"3", "4", "5"}

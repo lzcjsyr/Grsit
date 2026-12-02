@@ -895,6 +895,8 @@ export const zh: Record<string, string> = {
   "Export size": "导出尺寸",
   "Export size (16:9)": "导出尺寸（16:9）",
   "Burn subtitles into the video": "在视频中烧录字幕",
+  "Hide opening quote text": "隐藏开场金句文字",
+  "Opening: shows only the background image chosen in Visuals with the opening recording.": "开场：仅展示「画面」中选定的开场背景图与开场录音，不叠加金句文字与暗色遮罩。",
   "Narration speed": "口播语速",
   "Slow zoom on still images": "静态图片缓慢推近",
   "Transitions": "转场",
