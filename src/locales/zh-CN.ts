@@ -890,6 +890,7 @@ export const zh: Record<string, string> = {
   "Assembly setup": "合成设置",
   "Generate the 16:9 video first. The 3:4 copy is made from it.": "请先点击“生成”合成 16:9 视频，3:4 贴片版基于它制作。",
   "Redraws only the 3:4 copy around the current 16:9 video, much faster than generating the video.": "只围绕当前的 16:9 视频重新生成 3:4 贴片版，比重新生成视频快得多。",
+  "Export size": "导出尺寸",
   "Export size (16:9)": "导出尺寸（16:9）",
   "Burn subtitles into the video": "在视频中烧录字幕",
   "Narration speed": "口播语速",

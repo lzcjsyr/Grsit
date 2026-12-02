@@ -6,7 +6,19 @@ import type { Settings } from "../types";
 type Values = Settings[string];
 type Patch = Record<string, unknown>;
 
-const exportSizes = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
+const exportSizes = [
+  "1280x720", "1920x1080", "2560x1440", "3840x2160",
+  "720x1280", "1080x1920", "1440x2560",
+];
+function formatExportSize(value: string) {
+  const [w, h] = value.split("x").map(Number);
+  const label = value.replace("x", " × ");
+  if (w && h) {
+    if (w * 9 === h * 16) return `${label} (16:9)`;
+    if (w * 16 === h * 9) return `${label} (9:16)`;
+  }
+  return label;
+}
 const transitions = ["crossfade", "fade_black", "fade_white", "slide_left", "slide_right", "wipe_left", "wipe_right", "zoom_in", "zoom_out"];
 const transitionNames: Record<string, string> = {
   crossfade: "Crossfade", fade_black: "Fade through black", fade_white: "Fade through white",
@@ -152,10 +164,10 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
   const panelLocked = disabled || !enabled;
 
   const sizeField = <label className="field">
-    <span>{t("Export size (16:9)")}</span>
+    <span>{t("Export size")}</span>
     <select disabled={disabled} value={size} onChange={(e) => set5({ video_size: e.target.value })}>
-      {!exportSizes.includes(size) && <option value={size}>{size.replace("x", " × ")}</option>}
-      {exportSizes.map((s) => <option key={s} value={s}>{s.replace("x", " × ")}</option>)}
+      {!exportSizes.includes(size) && <option value={size}>{formatExportSize(size)}</option>}
+      {exportSizes.map((s) => <option key={s} value={s}>{formatExportSize(s)}</option>)}
     </select>
   </label>;
   const speedField = <Range label={t("Narration speed")} value={number(step5.narration_speed_factor, 1)} min={0.8} max={1.5} step={0.05}
