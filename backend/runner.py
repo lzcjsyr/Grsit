@@ -75,9 +75,19 @@ def panel_preview(project, params, output):
     return {"success": True, "source": source}
 
 
+def _clean_path(raw):
+    text = str(raw)
+    if os.name == "nt" and text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 def run(request):
-    engine = Path(request["engine"])
-    project = Path(request["project"])
+    for var in ("AIGC_MOTION_MODULES", "AIGC_BROWSER_PATH", "AIGC_FFMPEG_PATH", "AIGC_FFPROBE_PATH", "PRODUCER_HEADLESS_SHELL_PATH", "IMAGEIO_FFMPEG_EXE"):
+        if os.name == "nt" and os.environ.get(var, "").startswith("\\\\?\\"):
+            os.environ[var] = os.environ[var][4:]
+    engine = Path(_clean_path(request["engine"]))
+    project = Path(_clean_path(request["project"]))
     # Every job imports the engine. The app starts this process without PYTHONPATH, so it is found here.
     sys.path.insert(0, str(engine))
     if request["step"] == "6" and request.get("mode") == "cover_render":
