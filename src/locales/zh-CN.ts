@@ -843,6 +843,8 @@ export const zh: Record<string, string> = {
   // Assembly: outputs, music, video and the 3:4 copy's panels.
   "Outputs": "输出",
   "16:9 video": "16:9 横屏",
+  "9:16 video": "9:16 竖屏",
+  "3:4 video": "3:4 竖屏",
   "3:4 copy": "3:4 贴片版",
   "Always made": "始终导出",
   "Make the 3:4 copy": "导出 3:4 贴片版",
