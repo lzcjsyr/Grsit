@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-STILLS = [".png", ".jpg", ".jpeg"]
+STILLS = [".png", ".jpg", ".jpeg", ".webp"]
 VIDEOS = [".mp4", ".mov", ".webm"]
 ROOT = "images/takes"
 BACKGROUND = "images/opening_bg.png"

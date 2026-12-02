@@ -36,6 +36,7 @@ from core.infra.project_paths import ProjectPaths
 from core.prompts import OPENING_BG_PROMPT_TEMPLATE
 from core.shared import load_json_file, logger
 
+SEGMENT_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 SEGMENT_VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".m4v")
 
 
@@ -164,27 +165,31 @@ def _resolve_description_source_text(
 
 def _resolve_segment_media_path(paths: ProjectPaths, index: int) -> Optional[str]:
     """解析段落素材路径：优先图片，其次视频（兼容扩展名大小写）。"""
-    png_path = paths.segment_image(index)
-    if os.path.exists(png_path):
-        return png_path
-
     base_name = f"segment_{index}"
 
-    # 优先常见小写命名
-    for ext in SEGMENT_VIDEO_EXTENSIONS:
+    # 优先图片（.png/.jpg/.jpeg/.webp），其次常见视频小写命名
+    for ext in (*SEGMENT_IMAGE_EXTENSIONS, *SEGMENT_VIDEO_EXTENSIONS):
         candidate = os.path.join(paths.images, f"{base_name}{ext}")
         if os.path.exists(candidate):
             return candidate
 
-    # 回退：扫描目录，兼容 .MP4/.MOV 等大小写扩展名
+    # 回退：扫描目录，兼容 .WEBP/.JPG/.MP4/.MOV 等大小写扩展名
     try:
+        video_match = None
         for filename in os.listdir(paths.images):
             file_path = os.path.join(paths.images, filename)
             if not os.path.isfile(file_path):
                 continue
             stem, ext = os.path.splitext(filename)
-            if stem.lower() == base_name and ext.lower() in SEGMENT_VIDEO_EXTENSIONS:
+            if stem.lower() != base_name:
+                continue
+            ext_lower = ext.lower()
+            if ext_lower in SEGMENT_IMAGE_EXTENSIONS:
                 return file_path
+            if video_match is None and ext_lower in SEGMENT_VIDEO_EXTENSIONS:
+                video_match = file_path
+        if video_match:
+            return video_match
     except OSError:
         pass
 
