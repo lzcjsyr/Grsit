@@ -9,6 +9,7 @@ type Patch = Record<string, unknown>;
 const exportSizes = [
   "1280x720", "1920x1080", "2560x1440", "3840x2160",
   "720x1280", "1080x1920", "1440x2560",
+  "720x960", "1080x1440", "1440x1920",
 ];
 function formatExportSize(value: string) {
   const [w, h] = value.split("x").map(Number);
@@ -16,6 +17,7 @@ function formatExportSize(value: string) {
   if (w && h) {
     if (w * 9 === h * 16) return `${label} (16:9)`;
     if (w * 16 === h * 9) return `${label} (9:16)`;
+    if (w * 4 === h * 3) return `${label} (3:4)`;
   }
   return label;
 }
