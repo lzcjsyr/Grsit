@@ -45,11 +45,12 @@ step2:
 # =============================================================================
 step3:
   # 音色 ID。.env 的 BYTEDANCE_TTS_VOICE_ID 优先。声音复刻音色（S_ 开头）使用 seed-icl-2.0，
-  # 2.0 音色（*_uranus_bigtts）使用 seed-tts-2.0，1.0 音色（*_moon_bigtts）使用 seed-tts-1.0；资源会按音色自动匹配。
+  # 3.0 音色（*_v3_uranus_bigtts）使用 seed-tts-3.0，2.0 音色（*_uranus_bigtts）使用 seed-tts-2.0，
+  # 1.0 音色（*_moon_bigtts）使用 seed-tts-1.0；资源会按音色自动匹配。
   voice: S_MKj17k802
-  # 资源 ID：seed-tts-2.0 (语音合成2.0) / seed-icl-2.0 (声音复刻2.0，默认)
+  # 资源 ID：seed-tts-3.0 (语音合成3.0) / seed-tts-2.0 (语音合成2.0) / seed-icl-2.0 (声音复刻2.0，默认)
   resource_id: seed-icl-2.0
-  # TTS 模型示例：seed-tts-2.0-standard / seed-tts-2.0-expressive
+  # TTS 模型示例：seed-tts-2.0-standard / seed-tts-2.0-expressive / seed-tts-3.0
   tts_model: seed-tts-2.0-standard
   # 情感示例：neutral / happy / sad 等，具体取决于供应商支持。
   emotion: neutral

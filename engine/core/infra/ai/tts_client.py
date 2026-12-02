@@ -255,14 +255,16 @@ def _request_bytedance_tts_pcm(
         session.close()
 
 
-TIMED_RESOURCES = {"seed-tts-2.0", "seed-icl-2.0"}
+TIMED_RESOURCES = {"seed-tts-2.0", "seed-tts-3.0", "seed-icl-2.0"}
 
 
-def resource_for_voice(voice: str, configured: str) -> str:
+def resource_for_voice(voice: str, configured: str, model: str = "") -> str:
     """音色所属的资源 ID。音色与资源不匹配时火山会拒绝（code=55000000），因此按音色类型选择。"""
-    voice, configured = (voice or "").strip(), (configured or "").strip()
+    voice, configured, model = (voice or "").strip(), (configured or "").strip(), (model or "").strip()
     if voice.startswith("S_"):  # 声音复刻音色
         return configured if configured.startswith("seed-icl") else "seed-icl-2.0"
+    if "_v3_uranus_" in voice or model == "seed-tts-3.0":  # 语音合成 3.0 音色
+        return "seed-tts-3.0"
     if "_uranus_" in voice or voice.startswith("saturn_"):  # 语音合成 2.0 音色
         return "seed-tts-2.0"
     if voice.endswith(("_moon_bigtts", "_mars_bigtts")):  # 语音合成 1.0 音色
@@ -310,10 +312,12 @@ def text_to_audio_bytedance(
     voice = (voice or "").strip()
     if not voice:
         raise APIError("未设置配音音色，请在设置中填写音色 ID", retryable=False)
-    RESOURCE_ID = resource_for_voice(voice, config.RESOURCE_ID)
+    MODEL = str(model or getattr(config, "TTS_MODEL", "") or "").strip()
+    RESOURCE_ID = resource_for_voice(voice, config.RESOURCE_ID, MODEL)
     if RESOURCE_ID != config.RESOURCE_ID:
         logger.info(f"音色 {voice} 属于资源 {RESOURCE_ID}，已替换配置的 {config.RESOURCE_ID}")
-    MODEL = str(model or getattr(config, "TTS_MODEL", "") or "").strip()
+    if RESOURCE_ID == "seed-tts-3.0" and (MODEL == "seed-tts-3.0" or MODEL.startswith("seed-tts-2.0")):
+        MODEL = ""
 
     # ============ 2. 参数验证和规范化 ============
     speech_rate = max(-50, min(100, int(speech_rate or 0)))

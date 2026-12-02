@@ -987,6 +987,7 @@ export const zh: Record<string, string> = {
   "Enter a model ID": "输入模型 ID",
   "Standard · seed-tts-2.0-standard": "标准版 · seed-tts-2.0-standard",
   "Expressive · seed-tts-2.0-expressive": "表现力增强版 · seed-tts-2.0-expressive",
+  "3.0 · seed-tts-3.0": "语音合成 3.0 · seed-tts-3.0",
   "Voice library": "音色库",
   "Voice source": "语音来源",
   "Volcengine TTS": "火山引擎",
