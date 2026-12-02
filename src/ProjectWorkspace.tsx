@@ -1718,7 +1718,9 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                                   <label className="switch" title={t(portraitEnabled ? "Stop making the 3:4 copy" : "Also make the 3:4 copy")}>
                                     <input type="checkbox" role="switch" checked={portraitEnabled} aria-label={t("Make the 3:4 copy")}
                                       disabled={jobLock || activeAgent}
-                                      onChange={(e) => saveSettings("three_by_four", { enabled: e.target.checked })} />
+                                      onChange={(e) => saveSettings("three_by_four", e.target.checked
+                                        ? { enabled: true }
+                                        : { enabled: false, top_content: "none", bottom_content: "none" })} />
                                     <span aria-hidden="true" />
                                   </label>
                                 )}

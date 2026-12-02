@@ -300,7 +300,9 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
       {speedField}
       {subtitlesField}
       <label className="checkbox checkbox-hinted">
-        <input type="checkbox" disabled={disabled} checked={enabled} onChange={(e) => setPanel({ enabled: e.target.checked })} />
+        <input type="checkbox" disabled={disabled} checked={enabled} onChange={(e) => setPanel(e.target.checked
+          ? { enabled: true }
+          : { enabled: false, top_content: "none", bottom_content: "none" })} />
         <span>{t("Also make the 3:4 copy")}<small>{t("Its panels are designed on the Assembly page.")}</small></span>
       </label>
     </div>
