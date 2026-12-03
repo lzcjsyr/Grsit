@@ -44,9 +44,11 @@ fn locate(executable: &Path) -> Result<Installation, String> {
 }
 
 fn run(mode: &OsStr, args: impl Iterator<Item = OsString>) -> Result<i32, String> {
-    let executable = env::current_exe()
-        .and_then(|p| p.canonicalize())
-        .map_err(|e| e.to_string())?;
+    let executable = crate::strip_verbatim(
+        &env::current_exe()
+            .and_then(|p| p.canonicalize())
+            .map_err(|e| e.to_string())?,
+    );
     let installation = locate(&executable)?;
     if mode == "__grist_service" {
         let mut keys = credentials::load().unwrap_or_default();

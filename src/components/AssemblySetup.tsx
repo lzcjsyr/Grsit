@@ -6,7 +6,21 @@ import type { Settings } from "../types";
 type Values = Settings[string];
 type Patch = Record<string, unknown>;
 
-const exportSizes = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
+const exportSizes = [
+  "1280x720", "1920x1080", "2560x1440", "3840x2160",
+  "720x1280", "1080x1920", "1440x2560",
+  "720x960", "1080x1440", "1440x1920",
+];
+function formatExportSize(value: string) {
+  const [w, h] = value.split("x").map(Number);
+  const label = value.replace("x", " × ");
+  if (w && h) {
+    if (w * 9 === h * 16) return `${label} (16:9)`;
+    if (w * 16 === h * 9) return `${label} (9:16)`;
+    if (w * 4 === h * 3) return `${label} (3:4)`;
+  }
+  return label;
+}
 const transitions = ["crossfade", "fade_black", "fade_white", "slide_left", "slide_right", "wipe_left", "wipe_right", "zoom_in", "zoom_out"];
 const transitionNames: Record<string, string> = {
   crossfade: "Crossfade", fade_black: "Fade through black", fade_white: "Fade through white",
@@ -152,10 +166,10 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
   const panelLocked = disabled || !enabled;
 
   const sizeField = <label className="field">
-    <span>{t("Export size (16:9)")}</span>
+    <span>{t("Export size")}</span>
     <select disabled={disabled} value={size} onChange={(e) => set5({ video_size: e.target.value })}>
-      {!exportSizes.includes(size) && <option value={size}>{size.replace("x", " × ")}</option>}
-      {exportSizes.map((s) => <option key={s} value={s}>{s.replace("x", " × ")}</option>)}
+      {!exportSizes.includes(size) && <option value={size}>{formatExportSize(size)}</option>}
+      {exportSizes.map((s) => <option key={s} value={s}>{formatExportSize(s)}</option>)}
     </select>
   </label>;
   const speedField = <Range label={t("Narration speed")} value={number(step5.narration_speed_factor, 1)} min={0.8} max={1.5} step={0.05}
@@ -166,13 +180,23 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
       onChange={(e) => set5({ enable_subtitles: e.target.checked })} />
     {t("Burn subtitles into the video")}
   </label>;
-  const openingHint = opening.enabled && <p className="field-hint setup-note">
-    {t(brief
-      ? "Opening: Agent designs it from the quote, the background chosen in Visuals and the opening recording."
-      : opening.rendered
-      ? "Opening: the quote over the chosen background is rendered and reused until either changes."
-      : "Opening: the quote is drawn over the background chosen in Visuals when the video is made. The first render takes a few minutes.")}
-  </p>;
+  const hideOpeningQuote = Boolean(step5.hide_opening_quote_text);
+  const openingHint = opening.enabled && <>
+    {!brief && <label className="checkbox">
+      <input type="checkbox" disabled={disabled} checked={hideOpeningQuote}
+        onChange={(e) => set5({ hide_opening_quote_text: e.target.checked })} />
+      {t("Hide opening quote text")}
+    </label>}
+    <p className="field-hint setup-note">
+      {t(brief
+        ? "Opening: Agent designs it from the quote, the background chosen in Visuals and the opening recording."
+        : hideOpeningQuote
+        ? "Opening: shows only the background image chosen in Visuals with the opening recording."
+        : opening.rendered
+        ? "Opening: the quote over the chosen background is rendered and reused until either changes."
+        : "Opening: the quote is drawn over the background chosen in Visuals when the video is made. The first render takes a few minutes.")}
+    </p>
+  </>;
   const trackField = <label className="field">
     <span>{t(brief ? "Suggested music" : "Track")}</span>
     <div className="input-action">
@@ -286,7 +310,9 @@ export default function AssemblySetup({ variant = "inspector", step5, panels, mu
       {speedField}
       {subtitlesField}
       <label className="checkbox checkbox-hinted">
-        <input type="checkbox" disabled={disabled} checked={enabled} onChange={(e) => setPanel({ enabled: e.target.checked })} />
+        <input type="checkbox" disabled={disabled} checked={enabled} onChange={(e) => setPanel(e.target.checked
+          ? { enabled: true }
+          : { enabled: false, top_content: "none", bottom_content: "none" })} />
         <span>{t("Also make the 3:4 copy")}<small>{t("Its panels are designed on the Assembly page.")}</small></span>
       </label>
     </div>

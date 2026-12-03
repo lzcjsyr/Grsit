@@ -129,7 +129,7 @@ print(json.dumps(report))
         (work / 'run.py').write_text('# draft changes\n', encoding='utf-8')
         result = self.studio.finish_agent(self.id, {})
         self.assertIn('without delivering', result['warning'])
-        self.assertEqual(result['assembly_edit']['folder'], str(work.relative_to(self.p)))
+        self.assertEqual(result['assembly_edit']['folder'], work.relative_to(self.p).as_posix())
         self.assertEqual(editing.stamp(video), stamp)
 
     def test_agy_loads_the_assembly_template_as_a_workspace_agent(self):

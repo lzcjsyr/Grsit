@@ -1707,7 +1707,12 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                                   onClick={() => { setExportVariant(variant); setPortraitView(null); }}>
                                   <span className={`variant-frame ${variant}`} aria-hidden="true" />
                                   <span className="variant-text">
-                                    <strong>{portrait ? t("3:4 copy") : t("16:9 video")}</strong>
+                                    <strong>{portrait ? t("3:4 copy") : (() => {
+                                      const [w, h] = String(step5Settings.video_size ?? "1280x720").toLowerCase().replace("×", "x").split("x").map(Number);
+                                      if (w && h && w * 16 === h * 9) return t("9:16 video");
+                                      if (w && h && w * 4 === h * 3) return t("3:4 video");
+                                      return t("16:9 video");
+                                    })()}</strong>
                                     <small>
                                       {!portrait && <>{t("Always made")} · </>}
                                       <span className={`variant-status ${kind}`}>{t(label)}</span>
@@ -1718,7 +1723,9 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                                   <label className="switch" title={t(portraitEnabled ? "Stop making the 3:4 copy" : "Also make the 3:4 copy")}>
                                     <input type="checkbox" role="switch" checked={portraitEnabled} aria-label={t("Make the 3:4 copy")}
                                       disabled={jobLock || activeAgent}
-                                      onChange={(e) => saveSettings("three_by_four", { enabled: e.target.checked })} />
+                                      onChange={(e) => saveSettings("three_by_four", e.target.checked
+                                        ? { enabled: true }
+                                        : { enabled: false, top_content: "none", bottom_content: "none" })} />
                                     <span aria-hidden="true" />
                                   </label>
                                 )}
