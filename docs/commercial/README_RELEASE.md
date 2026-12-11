@@ -24,13 +24,15 @@
 1. 将当前分支推送到 GitHub。
 2. 打开 GitHub 仓库 → **Actions** → 选择 **Build Release Installers (Win64 + macOS arm64)**。
 3. 点击右上角 **Run workflow**，选择本分支并点击运行。
-4. 等待约 15–25 分钟，工作流会自动在 `windows-latest` 和 `macos-latest`（Apple Silicon）上并行完成：
+4. 等待约 15–25 分钟，工作流会自动创建一个 **Draft Release（草稿发布页）**，并在 `windows-latest` 和 `macos-latest`（Apple Silicon）上并行完成：
    - 运行 `npm ci` + `npm run stage`（下载并校验 Python / Node / Chrome / FFmpeg + 冒烟测试）
    - 运行前端测试、后端测试与 Rust 单元测试
-   - 执行 `npm run desktop:build` 生成正式安装包与 SHA-256 校验文件
-5. 运行完成后，在 Workflow 页面底部的 **Artifacts** 区域直接下载：
-   - `wanwuchengpian-windows-x64`（包含中文向导 `.exe` 安装包 + `SHA256SUMS.txt`）
-   - `wanwuchengpian-macos-arm64`（包含 LZMA 压缩 `.dmg` 安装包 + `SHA256SUMS.txt`）
+   - 执行正式打包并将双端安装包上传到 Draft Release（单文件支持最高 2 GB，不占用 Actions 500 MB 存储配额）
+5. 运行完成后，打开 GitHub 仓库右侧 **Releases** → 进入对应版本的 **Draft** 页面直接下载：
+   - `Grist-Wanwuchengpian-v1.0.0-win64-setup.exe` 与 `SHA256SUMS-win64.txt`
+   - `Grist-Wanwuchengpian-v1.0.0-macos-arm64.dmg` 与 `SHA256SUMS-macos-arm64.txt`
+   - `EULA.txt` 与 `THIRD_PARTY_NOTICES.md`
+   （下载后可按下方第四节目录规范重命名为中文文件名再上传网盘交付。）
 
 ---
 

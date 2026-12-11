@@ -1,0 +1,2 @@
+# Keep CRLF line endings for Windows NSIS license display across OS checkouts.
+docs/commercial/EULA.txt text eol=crlf

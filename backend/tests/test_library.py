@@ -20,6 +20,8 @@ from server import Studio, Handler, atomic_json
 DESKTOP = Path(__file__).resolve().parents[2]
 # The engine as the app ships it (npm run stage).
 ENGINE = DESKTOP / "build/engine"
+if ENGINE.is_dir() and str(ENGINE) not in sys.path:
+    sys.path.insert(0, str(ENGINE))
 
 
 @unittest.skipUnless((ENGINE / "prompts/step4_styles.yaml").is_file(), "The CLI resource fixtures are required")

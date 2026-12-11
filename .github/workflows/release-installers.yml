@@ -4,14 +4,46 @@ on:
   workflow_dispatch:
     inputs:
       version_label:
-        description: "Release label for output filenames (e.g. v1.0.0)"
+        description: "Release tag / version label (letters, digits, '.', '-', '_' only, e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
 
+permissions:
+  contents: write
+
 jobs:
+  prepare-release:
+    name: Create or verify Draft Release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_LABEL: ${{ inputs.version_label }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version label and ensure Draft Release exists
+        run: |
+          if ! [[ "$VERSION_LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid version_label: $VERSION_LABEL" >&2
+            exit 1
+          fi
+          if ! gh release view "$VERSION_LABEL" >/dev/null 2>&1; then
+            gh release create "$VERSION_LABEL" \
+              --draft \
+              --title "万物成片 (Grist) ${VERSION_LABEL}" \
+              --notes "Automated draft release containing Windows x64 (NSIS) and macOS Apple Silicon (DMG) installers."
+          fi
+          gh release upload "$VERSION_LABEL" \
+            docs/commercial/EULA.txt \
+            runtime/THIRD_PARTY_NOTICES.md \
+            --clobber
+
   build-windows:
     name: Windows x64 (NSIS)
+    needs: prepare-release
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_LABEL: ${{ inputs.version_label }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,29 +60,29 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows NSIS installer
         run: npm run desktop:build:win
-      - name: Package deliverable folder with SHA256
+      - name: Upload installer and checksum to Draft Release
         shell: pwsh
         run: |
-          $ver = "${{ inputs.version_label }}"
-          $out = "dist-release/wanwuchengpian-windows-x64"
+          $ver = $env:VERSION_LABEL
+          $out = "dist-release/win64"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $exe) { throw "NSIS installer not found." }
-          $targetName = "万物成片_${ver}_Win64安装程序.exe"
-          Copy-Item $exe.FullName (Join-Path $out $targetName)
-          Copy-Item "docs/commercial/EULA.txt" (Join-Path $out "EULA.txt")
-          Copy-Item "runtime/THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md")
-          $hash = (Get-FileHash (Join-Path $out $targetName) -Algorithm SHA256).Hash.ToLower()
-          "$hash  $targetName" | Out-File -FilePath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wanwuchengpian-windows-x64-${{ inputs.version_label }}
-          path: dist-release/wanwuchengpian-windows-x64
-          retention-days: 14
+          $targetName = "Grist-Wanwuchengpian-$ver-win64-setup.exe"
+          $targetPath = Join-Path $out $targetName
+          Copy-Item $exe.FullName $targetPath
+          $hash = (Get-FileHash $targetPath -Algorithm SHA256).Hash.ToLower()
+          $sumPath = Join-Path $out "SHA256SUMS-win64.txt"
+          "$hash  $targetName" | Out-File -FilePath $sumPath -Encoding utf8
+          gh release upload $ver $targetPath $sumPath --clobber
 
   build-macos:
     name: macOS Apple Silicon (DMG)
+    needs: prepare-release
     runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_LABEL: ${{ inputs.version_label }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,20 +99,17 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build macOS DMG installer
         run: npm run desktop:build:mac
-      - name: Package deliverable folder with SHA256
+      - name: Upload installer and checksum to Draft Release
         run: |
-          VER="${{ inputs.version_label }}"
-          OUT="dist-release/wanwuchengpian-macos-arm64"
+          set -euo pipefail
+          OUT="dist-release/macos-arm64"
           mkdir -p "$OUT"
-          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
-          if [ -z "$DMG" ]; then echo "DMG installer not found." >&2; exit 1; fi
-          TARGET="万物成片_${VER}_Mac_M芯片.dmg"
+          DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' | head -n 1 || true)"
+          if [ -z "$DMG" ]; then
+            echo "DMG installer not found." >&2
+            exit 1
+          fi
+          TARGET="Grist-Wanwuchengpian-${VERSION_LABEL}-macos-arm64.dmg"
           cp "$DMG" "$OUT/$TARGET"
-          cp docs/commercial/EULA.txt "$OUT/EULA.txt"
-          cp runtime/THIRD_PARTY_NOTICES.md "$OUT/THIRD_PARTY_NOTICES.md"
-          (cd "$OUT" && shasum -a 256 "$TARGET" > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wanwuchengpian-macos-arm64-${{ inputs.version_label }}
-          path: dist-release/wanwuchengpian-macos-arm64
-          retention-days: 14
+          (cd "$OUT" && shasum -a 256 "$TARGET" > SHA256SUMS-macos-arm64.txt)
+          gh release upload "$VERSION_LABEL" "$OUT/$TARGET" "$OUT/SHA256SUMS-macos-arm64.txt" --clobber

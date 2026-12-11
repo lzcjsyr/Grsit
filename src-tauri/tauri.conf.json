@@ -27,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg", "app"],
+    "targets": "all",
     "publisher": "万物成片",
     "shortDescription": "万物成片（Grist）— 本地 AI 书评与知识视频制作工作台",
     "copyright": "Copyright © 2026 万物成片（Grist）. All rights reserved.",
