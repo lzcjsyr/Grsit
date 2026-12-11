@@ -141,7 +141,7 @@ npm run tauri -- build --bundles app
 
 To make the installer, run `npm run desktop:build` on a Mac with Apple silicon. It stages the runtime, builds the app and writes the `.dmg` under `src-tauri/target/release/bundle/dmg/`. The intermediate `.app` is deleted afterwards so Launchpad does not list it next to the installed copy. The disk image is large (about a gigabyte) because it carries Python, Node.js, Chrome, and FFmpeg. Agent CLIs are installed separately.
 
-**Writing files.** The Step 1 agent works in the project folder. Its prompt tells it to keep every intermediate file in the project's `text` folder (even where a skill still says `output/<project>/text`) and to save the manuscript only as `text/raw.json`. When the session ends, the service checks `raw.json`: text fields must be non-empty, the title, cover and quote candidates must be lists of separate strings, and `total_length` is corrected to the real character count. A manuscript left in a legacy `output/` folder is moved to `text/raw.json`; otherwise the project shows a warning. The agent's shell finds the bundled `python` (with PyMuPDF, pdfplumber, ebooklib, mobi and python-docx), so it does not depend on anything installed on the computer.
+**Writing files.** The Step 1 agent works in the project folder. Its prompt tells it to keep every intermediate file in the project's `text` folder (even where a skill still says `output/<project>/text`) and to save the manuscript only as `text/raw.json`. When the session ends, the service checks `raw.json`: text fields must be non-empty, the title, cover and quote candidates must be lists of separate strings, and `total_length` is corrected to the real character count. A manuscript left in a legacy `output/` folder is moved to `text/raw.json`; otherwise the project shows a warning. The agent's shell finds the bundled `python` (with pypdf, pdfplumber, ebooklib, mobi and python-docx), so it does not depend on anything installed on the computer.
 
 Tests run on the staged Python and engine, so they exercise what ships. Like the app, they set no `PYTHONPATH`: app-owned entry points (`runner.py`, a cover design's `render.py`, a motion clip's `render.py`) find the engine themselves. Assembly tests execute the template's import example with a test-owned driver to verify capabilities, rendering and snapshots; they do not generate or certify future agent-written orchestration. `npm run dev` starts the browser development interface with its own data in `build/dev-data`. The interactive terminal and native export dialog require the Tauri app.
 
@@ -151,7 +151,7 @@ The opt-in native credential-store test uses a disposable random account and rem
 
 - **Platforms:** `npm run stage` packages Windows x64 and macOS on Apple silicon. Intel Macs need their entry in `PLATFORMS` (Python, Node.js and FFmpeg builds).
 - **Signing:** sign every bundled executable and library (Python extensions, Node.js, Chrome, FFmpeg) with a Developer ID and hardened runtime, then notarize. Node.js and Chrome need the JIT entitlement.
-- **Licenses:** `runtime/THIRD_PARTY_NOTICES.md` lists the bundled components. FFmpeg (GPL-3.0) and PyMuPDF (AGPL-3.0) require offering their source.
+- **Licenses:** `runtime/THIRD_PARTY_NOTICES.md` lists the bundled components. FFmpeg (GPL-3.0, executed as a separate process) requires offering its source.
 
 Step 5 exports H.264 video for both the landscape master and the optional 3:4 copy.
 

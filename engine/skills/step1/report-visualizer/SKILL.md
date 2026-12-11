@@ -31,7 +31,7 @@ final_target_chars: 1200
 
 不要一轮直接输出。按以下步骤执行，以保证数据真实性与文稿传播力：
 
-1. **提取与阅读**：先读 [reading-and-extraction.md](references/reading-and-extraction.md)。使用本地提取工具（如 PyMuPDF/fitz）解析 PDF 或直接读取已预先转换好的 Markdown 报告，划分 Bash 阅读窗口并 100% 读入。**建立数据对照表**以备后查。
+1. **提取与阅读**：先读 [reading-and-extraction.md](references/reading-and-extraction.md)。使用本地提取工具（如 `pdfplumber` / `pypdf`）解析 PDF 或直接读取已预先转换好的 Markdown 报告，划分 Bash 阅读窗口并 100% 读入。**建立数据对照表**以备后查。
 2. **确定逻辑切入点**：静默提取报告核心问题（如行业危机、公司增长瓶颈、宏观异动），提取报告核心解释框架，并绑定一个跟受众高度相关的利益切入点（e.g. 这个数据对普通人意味着什么）。
 3. **撰写初稿**：读 [writing-standard.md](references/writing-standard.md)，撰写达到 `draft_min_chars` 的 `_draft_v1.txt`，重点在于将冰冷的数据“翻译”为口语和逻辑因果。
 4. **结构与数据校验修订**：读 [revision-workflow.md](references/revision-workflow.md)。第二稿 `_draft_v2_structure.txt` 确定后，直接保存为初步的 `_draft_final.txt`。提取其中所有数据生成台账 `_data_check_ledger.json`（初始为 `unchecked`）。之后对照原文校验，直接在 `_draft_final.txt` 上进行局部订正/删改（更新状态为 `verified`/`abandon`/`corrected`）。所有数据校验完成（无 `unchecked`）后，定稿 `_draft_final.txt` 并记录 `_revision_audit.json` 差分审计。

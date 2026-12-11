@@ -1,7 +1,7 @@
 {
   "name": "grist",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -11,6 +11,8 @@
     "stage": "node scripts/stage.mjs && node scripts/prune-runtime.mjs",
     "desktop": "npm run stage && tauri dev",
     "desktop:build": "tauri build && node scripts/clean-bundle.mjs",
+    "desktop:build:win": "tauri build --bundles nsis",
+    "desktop:build:mac": "tauri build --bundles dmg,app && node scripts/clean-bundle.mjs",
     "test": "node scripts/test.mjs"
   },
   "dependencies": {

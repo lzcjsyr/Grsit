@@ -394,7 +394,7 @@ function smokeTest() {
   for (const folder of ["engine", "backend"]) {
     run(tool("python"), ["-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash", path.join(build, folder)], { env });
   }
-  run(tool("python"), ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import core.pipeline.steps, fitz, moviepy, docx, yaml; print('Python engine imports: ok')",
+  run(tool("python"), ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import core.pipeline.steps, pypdf, moviepy, docx, yaml; print('Python engine imports: ok')",
     path.join(build, "engine")], { env });
   run(tool("python"), [path.join(root, "scripts/check_engine_contract.py"), path.join(build, "engine"), path.join(build, "backend")], { env });
   // The agent's shell finds the bundled Python by name, and it can read every input format.
@@ -403,10 +403,10 @@ function smokeTest() {
     const bundled = path.join(runtime, layout.pythonBin);
     if (!found || path.normalize(found).toLowerCase() !== path.normalize(bundled).toLowerCase())
       throw new Error(`python on PATH is ${found || "missing"}, expected ${bundled}`);
-    console.log("Agent shell:", execFileSync(found, ["-c", "import fitz, pdfplumber, ebooklib, mobi, docx, yaml; print('python on PATH with extractors: ok')"], { env, encoding: "utf8" }).trim());
+    console.log("Agent shell:", execFileSync(found, ["-c", "import pypdf, pdfplumber, ebooklib, mobi, docx, yaml; print('python on PATH with extractors: ok')"], { env, encoding: "utf8" }).trim());
   } else {
     console.log("Agent shell:", execFileSync("sh", ["-c",
-      'command -v python | grep -qF "$RUNTIME/bin/python" && python -c "import fitz, pdfplumber, ebooklib, mobi, docx, yaml; print(\'python on PATH with extractors: ok\')"'],
+      'command -v python | grep -qF "$RUNTIME/bin/python" && python -c "import pypdf, pdfplumber, ebooklib, mobi, docx, yaml; print(\'python on PATH with extractors: ok\')"'],
     { env: { ...env, RUNTIME: runtime } }).toString().trim());
   }
   const version = (name, args) => execFileSync(tool(name), args, { env }).toString().split("\n")[0].trim();

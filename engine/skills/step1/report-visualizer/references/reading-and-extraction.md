@@ -13,7 +13,7 @@
    ```text
    <text目录>/_extract.md
    ```
-2. **本地提取（Fitz 降级策略）**：对于输入的 PDF 报告，若未进行预先转换，Agent 应当直接使用本地的 `PyMuPDF (fitz)` 库进行快速文本提取，禁止使用任何阻塞的云端 MinerU API。提取后同样落盘为 `_extract.md`。
+2. **本地提取（pypdf / pdfplumber 降级策略）**：对于输入的 PDF 报告，若未进行预先转换，Agent 应当直接使用本地的 `pdfplumber`（适合表格密集型页面）或 `pypdf` 库进行快速文本提取，禁止使用任何阻塞的云端 MinerU API。提取后同样落盘为 `_extract.md`。
 3. **文本落盘**：提取后的文本规范化保存路径统一为：
    ```text
    <text目录>/_extract.md

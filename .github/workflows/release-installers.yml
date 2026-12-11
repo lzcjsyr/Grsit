@@ -1,0 +1,86 @@
+name: Build Release Installers (Win64 + macOS arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: "Release label for output filenames (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+jobs:
+  build-windows:
+    name: Windows x64 (NSIS)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install dependencies
+        run: npm ci
+      - name: Stage bundled runtime and smoke test
+        run: npm run stage
+      - name: Run test suite
+        run: |
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Windows NSIS installer
+        run: npm run desktop:build:win
+      - name: Package deliverable folder with SHA256
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version_label }}"
+          $out = "dist-release/wanwuchengpian-windows-x64"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer not found." }
+          $targetName = "万物成片_${ver}_Win64安装程序.exe"
+          Copy-Item $exe.FullName (Join-Path $out $targetName)
+          Copy-Item "docs/commercial/EULA.txt" (Join-Path $out "EULA.txt")
+          Copy-Item "runtime/THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md")
+          $hash = (Get-FileHash (Join-Path $out $targetName) -Algorithm SHA256).Hash.ToLower()
+          "$hash  $targetName" | Out-File -FilePath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wanwuchengpian-windows-x64-${{ inputs.version_label }}
+          path: dist-release/wanwuchengpian-windows-x64
+          retention-days: 14
+
+  build-macos:
+    name: macOS Apple Silicon (DMG)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install dependencies
+        run: npm ci
+      - name: Stage bundled runtime and smoke test
+        run: npm run stage
+      - name: Run test suite
+        run: |
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build macOS DMG installer
+        run: npm run desktop:build:mac
+      - name: Package deliverable folder with SHA256
+        run: |
+          VER="${{ inputs.version_label }}"
+          OUT="dist-release/wanwuchengpian-macos-arm64"
+          mkdir -p "$OUT"
+          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
+          if [ -z "$DMG" ]; then echo "DMG installer not found." >&2; exit 1; fi
+          TARGET="万物成片_${VER}_Mac_M芯片.dmg"
+          cp "$DMG" "$OUT/$TARGET"
+          cp docs/commercial/EULA.txt "$OUT/EULA.txt"
+          cp runtime/THIRD_PARTY_NOTICES.md "$OUT/THIRD_PARTY_NOTICES.md"
+          (cd "$OUT" && shasum -a 256 "$TARGET" > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wanwuchengpian-macos-arm64-${{ inputs.version_label }}
+          path: dist-release/wanwuchengpian-macos-arm64
+          retention-days: 14

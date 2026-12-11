@@ -26,7 +26,7 @@ ENGINE = DESKTOP / "build/engine"
 class LibraryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.engine = Path(self.temp.name) / "测试 engine"
+        self.engine = Path(self.temp.name).resolve() / "测试 engine"
         shutil.copytree(ENGINE / "prompts", self.engine / "prompts")
         shutil.copytree(ENGINE / "skills/step4", self.engine / "skills/step4")
         writing = self.engine / "skills/step1/test_writer"

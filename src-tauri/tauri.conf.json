@@ -1,10 +1,63 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Grist", "version": "0.1.0", "identifier": "app.grist.desktop",
-  "build": { "beforeDevCommand": "npm run web", "devUrl": "http://127.0.0.1:1420", "beforeBuildCommand": "npm run build && npm run stage", "frontendDist": "../dist" },
-  "app": {
-    "windows": [{"label":"main","title":"Grist","width":1480,"height":960,"minWidth":1000,"minHeight":720,"backgroundColor":"#111315"}],
-    "security": { "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data:; media-src 'self' http://127.0.0.1:* blob:; connect-src ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; frame-src 'none'" }
+  "productName": "Grist",
+  "version": "1.0.0",
+  "identifier": "app.grist.desktop",
+  "build": {
+    "beforeDevCommand": "npm run web",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build && npm run stage",
+    "frontendDist": "../dist"
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"], "resources": { "../build/backend/": "backend/", "../build/engine/": "engine/", "../build/runtime/": "runtime/" }, "macOS": {"minimumSystemVersion":"11.0", "files": {"Resources/zh-Hans.lproj/InfoPlist.strings": "locales/zh-Hans.lproj/InfoPlist.strings"}} }
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "万物成片",
+        "width": 1480,
+        "height": 960,
+        "minWidth": 1000,
+        "minHeight": 720,
+        "backgroundColor": "#111315"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data:; media-src 'self' http://127.0.0.1:* blob:; connect-src ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "dmg", "app"],
+    "publisher": "万物成片",
+    "shortDescription": "万物成片（Grist）— 本地 AI 书评与知识视频制作工作台",
+    "copyright": "Copyright © 2026 万物成片（Grist）. All rights reserved.",
+    "licenseFile": "../docs/commercial/EULA.txt",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../build/backend/": "backend/",
+      "../build/engine/": "engine/",
+      "../build/runtime/": "runtime/"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "startMenuFolder": "万物成片"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "files": {
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "locales/zh-Hans.lproj/InfoPlist.strings"
+      }
+    }
+  }
 }

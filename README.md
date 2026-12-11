@@ -100,7 +100,7 @@ See [GUI_DESIGN_REVIEW.md](GUI_DESIGN_REVIEW.md) and [IMPLEMENTATION_REVIEW.md](
 
 - **Platforms:** `npm run stage` supports Windows x64 and macOS on Apple silicon, so `npm run dev` and `npm run desktop` can start there. The `.dmg` installer is still built on Apple silicon. Intel Macs need their entry in `PLATFORMS` in `scripts/stage.mjs`.
 - **Signing:** sign every bundled executable (Python extensions, Node.js, Chrome, FFmpeg) with a Developer ID and hardened runtime, then notarize. Unsigned builds are a new app to macOS after every rebuild, so the folder-access question returns.
-- **Licenses:** [runtime/THIRD_PARTY_NOTICES.md](runtime/THIRD_PARTY_NOTICES.md) lists the bundled components. FFmpeg (GPL-3.0) and PyMuPDF (AGPL-3.0) require offering their source; Puppeteer is Apache-2.0 and Three.js is MIT. This repository does not yet contain a license for its own code.
+- **Licenses:** [runtime/THIRD_PARTY_NOTICES.md](runtime/THIRD_PARTY_NOTICES.md) lists the bundled components. FFmpeg (GPL-3.0, executed as a separate process) requires offering its source; Puppeteer is Apache-2.0 and Three.js is MIT.
 
 ---
 
@@ -202,7 +202,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - **平台：** `npm run stage` 支持 Windows x64 和 Apple 芯片的 macOS，因此这两处都可以先组装再运行 `npm run dev` 或 `npm run desktop`。`.dmg` 安装包仍需在 Apple 芯片的 Mac 上构建。Intel Mac 需要在 `scripts/stage.mjs` 的 `PLATFORMS` 中添加对应条目。
 - **签名：** 需要用 Developer ID 和 Hardened Runtime 对所有内置可执行文件（Python 扩展、Node.js、Chrome、FFmpeg）签名并公证。未签名的构建每次重新编译后在 macOS 眼中都是新应用，文件夹访问权限的询问会再次出现。
-- **许可证：** [runtime/THIRD_PARTY_NOTICES.md](runtime/THIRD_PARTY_NOTICES.md) 列出了内置组件。FFmpeg（GPL-3.0）和 PyMuPDF（AGPL-3.0）要求提供其源代码；Puppeteer 采用 Apache-2.0 许可证，Three.js 采用 MIT 许可证。本仓库目前还没有为自身代码添加许可证。
+- **许可证：** [runtime/THIRD_PARTY_NOTICES.md](runtime/THIRD_PARTY_NOTICES.md) 列出了内置组件。FFmpeg（GPL-3.0，以独立子进程运行）要求提供其源代码；Puppeteer 采用 Apache-2.0 许可证，Three.js 采用 MIT 许可证。
 
 ### Covers: Image API or Agent + HTML / Three.js
 
