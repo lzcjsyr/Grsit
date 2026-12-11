@@ -1,6 +1,9 @@
 name: Build Release Installers (Win64 + macOS arm64)
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       version_label:
@@ -17,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION_LABEL: ${{ inputs.version_label }}
+      VERSION_LABEL: ${{ inputs.version_label || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate version label and ensure Draft Release exists
@@ -43,7 +46,7 @@ jobs:
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION_LABEL: ${{ inputs.version_label }}
+      VERSION_LABEL: ${{ inputs.version_label || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -82,7 +85,7 @@ jobs:
     runs-on: macos-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION_LABEL: ${{ inputs.version_label }}
+      VERSION_LABEL: ${{ inputs.version_label || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

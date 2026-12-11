@@ -21,9 +21,12 @@
 
 本仓库已配置手动触发的双端构建工作流：`.github/workflows/release-installers.yml`。
 
-1. 将当前分支推送到 GitHub。
-2. 打开 GitHub 仓库 → **Actions** → 选择 **Build Release Installers (Win64 + macOS arm64)**。
-3. 点击右上角 **Run workflow**，选择本分支并点击运行。
+1. 将当前分支推送到 GitHub，并推送一个 `v*` 标签直接触发构建（无需合并到 `main` 分支）：
+   ```powershell
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+   （若本工作流已合并到 `main`，也可在 GitHub 仓库 → **Actions** → **Build Release Installers (Win64 + macOS arm64)** 中点击 **Run workflow** 手动触发。）
 4. 等待约 15–25 分钟，工作流会自动创建一个 **Draft Release（草稿发布页）**，并在 `windows-latest` 和 `macos-latest`（Apple Silicon）上并行完成：
    - 运行 `npm ci` + `npm run stage`（下载并校验 Python / Node / Chrome / FFmpeg + 冒烟测试）
    - 运行前端测试、后端测试与 Rust 单元测试
