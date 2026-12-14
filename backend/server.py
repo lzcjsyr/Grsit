@@ -29,6 +29,8 @@ import covers as cover_designs
 import editing
 import opening
 import exports
+import media_catalog
+import newsroom
 import autorun
 import local_voice
 import service
@@ -262,6 +264,13 @@ class Conflict(Exception):
 
 class Studio:
     @property
+    def news(self):
+        with self.lock:
+            if not hasattr(self, "_news"):
+                self._news = newsroom.Desk(self)
+            return self._news
+
+    @property
     def library(self):
         return Library(self.library_root)
 
@@ -465,6 +474,10 @@ class Studio:
 
     def state(self, p: Path):
         state = read_json(p / ".studio/state.json", {"stale": {}, "reviewed": {}, "settings": {}, "source": "", "events": []})
+        if (p / ".studio/media-selection.json").exists():
+            with self.lock:
+                state = read_json(p / ".studio/state.json", state)
+                media_catalog.recover_selection(p, state)
         if (state.get("agent_active") or {}).get("owner"):
             self.recover_agent(p, state)
         settings = state.get("settings", {})
@@ -957,7 +970,11 @@ class Studio:
         parts = [0, *(int(s["index"]) for s in script.get("segments", []))]
         takes.keep_background(p)
         for index in parts:
-            selection = takes.sync(p, index, selections.get(str(index)))
+            current = selections.get(str(index))
+            if current in state.get("media_bindings", {}):
+                # An unexpected replacement must never become an approved, untracked take.
+                continue
+            selection = takes.sync(p, index, current)
             if selection:
                 selections[str(index)] = selection
             else:
@@ -983,13 +1000,16 @@ class Studio:
 
     def use_visual_files(self, p, state, idx, visualizer) -> bool:
         """A segment that changes type uses its newest take of that type; True when it has a visual."""
-        take = takes.newest(p, idx, "motion" if visualizer == "hf" else "still")
+        take = takes.newest(p, idx, "motion" if visualizer == "hf" else "still",
+                            exclude=state.get("media_bindings", {}))
         self.select(p, state, idx, take)
         return takes.ready(p, idx, take)
 
     def motion_folder(self, p, state, index, take=None):
         """The motion clip a render or a Agent session works on: the given take, else the selected one."""
         take = take or state.get("takes", {}).get(str(index))
+        if take in state.get("media_bindings", {}):
+            return None
         found = takes.find(p, index, take) if take else None
         return found["dir"] if found and found["kind"] == "motion" else None
 
@@ -1014,11 +1034,15 @@ class Studio:
             segments = []
             relative = lambda f: f.relative_to(p).as_posix() if f else None
             parts = {}
+            bound = media_catalog.active(state)
             for index in [0] + [int(s["index"]) for s in script.get("segments", [])]:
                 listed = [takes.describe(p, t) for t in takes.listing(p, index)]
+                for item in listed:
+                    if item["id"] in state.get("media_bindings", {}):
+                        item["library"] = True
                 chosen = next((t for t in listed if t["id"] == selections.get(str(index))), None)
                 placed = takes.placed(p, index, takes.STILLS + takes.VIDEOS)
-                parts[index] = {"takes": listed, "take": chosen["id"] if chosen else None, "visual": relative(placed[0]) if placed else None,
+                parts[index] = {"binding": bound.get(index), "takes": listed, "take": chosen["id"] if chosen else None, "visual": relative(placed[0]) if placed else None,
                                 # The sequence shows the selected take: a still, or a motion clip's keyframe.
                                 "poster": chosen["poster"] if chosen else None, "motion": chosen.get("motion") if chosen else None}
             for s in script.get("segments", []):
@@ -1052,6 +1076,24 @@ class Studio:
             # New takes, keyframes and compositions refresh the app without outdating later steps.
             settings = self.effective(state)
             # Assembly renders the opening clip; it is reused while its quote, source name and background stay the same.
+            for segment in segments:
+                segment["playback_seconds"] = media_catalog.expected_duration(segment, settings)
+            if bound:
+                state["media_issues"] = media_catalog.problems(self.news.store, state, segments, settings)
+                if state["stale"].get("4", {}).get("reason") == "Content summary changed":
+                    pending = [s["index"] for s in segments if s["index"] not in bound]
+                    if self.opening_on(state):
+                        pending.insert(0, 0)
+                    old_indices = state["stale"]["4"]["segments"]
+                    if old_indices:
+                        pending = [i for i in pending if i in old_indices]
+                    if pending:
+                        state["stale"]["4"]["segments"] = pending
+                    else:
+                        state["stale"].pop("4")
+                    self.persist(p, {k:v for k,v in state.items() if k != "media_issues"})
+            else:
+                state.pop("media_issues", None)
             opening_clip = opening.current(p, settings.get("motion_opening", {}))
             cover_design = cover_designs.detail(p, state.get("cover_design"), settings, cover_copy(raw if raw.get("content") else script))
             assembly_edit = None
@@ -1062,7 +1104,7 @@ class Studio:
                     edit_source = {}
                 assembly_edit = editing.detail(p, state["assembly_edit"], edit_source)
             voice_reference = state["voice_reference"]["name"] if local_voice.reference(p, state) else None
-            revision = hashlib.sha256(json.dumps([hashes, assets, parts, state["stale"], state["reviewed"], state.get("settings"), state.get("source"), state.get("summary_stale"), state.get("three_by_four_stale"), cover_design, assembly_edit, voice_reference], sort_keys=True).encode()).hexdigest()
+            revision = hashlib.sha256(json.dumps([hashes, assets, parts, state["stale"], state["reviewed"], state.get("settings"), state.get("source"), state.get("summary_stale"), state.get("three_by_four_stale"), cover_design, assembly_edit, voice_reference, state.get("brief"), state.get("brief_review")], sort_keys=True).encode()).hexdigest()
             return {"id": project_id, "revision": revision, "path": str(p), "raw": raw, "script": script, "summary": summary, "hashes": hashes, "segments": segments, "state": state, "ready": ready, "covers": covers, "cover_design": cover_design, "assembly_edit": assembly_edit, "voice_reference": voice_reference, "opening": {"visual": parts[0]["visual"], "takes": parts[0]["takes"], "take": parts[0]["take"], "poster": parts[0]["poster"], "audio": opening_audio.relative_to(p).as_posix() if opening_audio else None, "duration": duration(opening_audio),
                                                   "clip": opening_clip.relative_to(p).as_posix() if opening_clip else None}, "exports": [f for f in ["final_video.mp4", "final_video_3x4.mp4"] if (p / f).is_file()]}
 
@@ -1135,6 +1177,10 @@ class Studio:
                 value["actual_segments"] = len(value["segments"])
                 value["total_length"] = sum(s["length"] for s in value["segments"])
                 before = previous.get("segments", [])
+                locked = media_catalog.active(self.state(p))
+                if any(a["index"] in locked and a.get("visualizer", "image") != b.get("visualizer", "image")
+                       for a, b in zip(before, value["segments"])):
+                    raise Conflict("Release the library visual before switching generation mode.")
                 visual_only = len(before) == len(value["segments"]) and all(a.get("index") == b.get("index") and a.get("content") == b.get("content") for a, b in zip(before, value["segments"])) and any(a.get("visualizer", "image") != b.get("visualizer", "image") for a, b in zip(before, value["segments"]))
             elif not str(value.get("summary", "")).strip():
                 raise ValueError("The content summary cannot be empty.")
@@ -1214,6 +1260,16 @@ class Studio:
             if not takes.find(p, index, take):
                 raise ValueError("This image or motion clip is no longer in the project. Refresh and choose again.")
             if state["takes"].get(str(index)) == take:
+                return self.detail(project_id)
+            if index in media_catalog.active(state):
+                raise Conflict("Release the library visual before switching versions.")
+            binding = state.get("media_bindings", {}).get(take)
+            if binding:
+                item = self.news.store.get("asset", binding["asset_id"])
+                if not media_catalog.valid(item) or item["revision"] != binding["grant"]:
+                    raise Conflict("Check media permissions in the library.")
+                binding["previous"] = state["takes"].get(str(index))
+                media_catalog.select_and_commit(self, p, state, index, take, binding)
                 return self.detail(project_id)
             before = takes.kind_of(state["takes"].get(str(index)))
             self.select(p, state, index, take)
@@ -1448,6 +1504,14 @@ class Studio:
                 raise Conflict("The Grist service is stopping. Retry once it exits.")
             if self.busy(project_id):
                 raise Conflict("This project already has an active job or agent.")
+            locked = media_catalog.active(self.state(p), p)
+            if body["step"] == "5" and self.state(p).get("brief_review"):
+                raise Conflict("Check your manuscript against the updated brief before assembly.")
+            if locked and body["step"] == "5":
+                raise Conflict("Choose standard assembly for library media.")
+            if body["step"] == "4" and (set(body.get("indices") or locked) & locked.keys()
+                    or body.get("take") in self.state(p).get("media_bindings", {})):
+                raise Conflict("Release the library visual before editing motion.")
             if body["step"] == "4" and self.needs_summary(p, self.state(p)):
                 raise Conflict("Generate the content summary before revising motion.")
             owner = body.get("host_pid", os.getpid())
@@ -1581,6 +1645,8 @@ class Studio:
         Returns why Assembly still needs work, or None when the video was delivered."""
         info = editing.detail(p, state.get("assembly_edit"))
         if info and info["delivered"]:
+            if not media_catalog.active(state, p):
+                (p / media_catalog.SOURCE_FILE).unlink(missing_ok=True)
             state["stale"].pop("5", None)
             state["reviewed"].pop("5", None)
             if (p / "final_video_3x4.mp4").is_file():
@@ -1603,6 +1669,9 @@ class Studio:
         p = self.project(project_id)
         with self.lock:
             step = str(body["step"])
+            body = dict(body)
+            body.pop("catalog_data", None)
+            locked = media_catalog.active(self.state(p), p) if step in {"4", "5"} else {}
             # Default visual generation follows each segment's saved type and runs in the job process.
             if step == "4" and body.get("mode") is None:
                 body = {**body, "mode": "segments", "batch": body.get("batch") or ("selected" if body.get("indices") is not None else "all")}
@@ -1657,6 +1726,8 @@ class Studio:
                 raise Conflict("Write and save the manuscript before generating segments.")
             if step == "5" and body.get("mode") == "three_by_four":
                 # The 3:4 copy is drawn around the landscape master.
+                if not locked and (p / media_catalog.SOURCE_FILE).is_file():
+                    raise Conflict("Rebuild the master before creating a portrait copy.")
                 detail = self.detail(project_id)
                 if not detail["ready"]["5"]:
                     raise Conflict("Assemble the video first. The 3:4 copy is made from the current landscape video.")
@@ -1664,6 +1735,24 @@ class Studio:
                 detail = self.detail(project_id)
                 if any(not detail["ready"][s] for s in ["2", "3", "4"]):
                     raise Conflict("Generate the segments, recordings and visuals before assembling this production.")
+            if step == "5" and detail["state"].get("brief_review"):
+                raise Conflict("Check your manuscript against the updated brief before assembly.")
+            if step == "5" and locked:
+                if body.get("mode") == "agent":
+                    raise Conflict("Choose standard assembly for library media.")
+                if detail["state"].get("media_issues"):
+                    raise Conflict("Review library media before assembly.")
+                body["catalog_data"] = str(self.data)
+            if step == "4" and locked and body["mode"] in {"static", "render"}:
+                if body.get("indices") and locked.keys() & set(body["indices"]):
+                    raise Conflict("Release the library visual before generating.")
+                if body["mode"] == "static" and not body.get("batch") and not body.get("indices"):
+                    body["batch"] = "all"
+                if body["mode"] == "render" and not body.get("indices"):
+                    body["indices"] = [s["index"] for s in self.detail(project_id)["segments"]
+                                       if s.get("visualizer") == "hf" and not s.get("binding")]
+                    if not body["indices"]:
+                        raise Conflict("No editable motion segments.")
             if step == "4" and body.get("mode") == "segments":
                 detail = self.detail(project_id)
                 if not detail["ready"]["2"]:
@@ -1687,6 +1776,7 @@ class Studio:
                 else:
                     indices = [s["index"] for s in candidates if batch == "all" or not s["visual"]]
                     opening = bool(enabled and (batch == "all" or not detail["opening"]["visual"]))
+                indices = [i for i in indices if i not in locked]
                 if not indices and not opening:
                     raise ValueError("No segments need generation. Choose all or enter segment numbers.")
                 missing_audio = [s["index"] for s in candidates if s["index"] in indices and s.get("visualizer") == "hf" and not s["audio"]]
@@ -1699,7 +1789,7 @@ class Studio:
                 detail = self.detail(project_id)
                 if not detail["ready"]["2"]:
                     raise Conflict("Generate segments before generating all images.")
-                candidates = [s for s in detail["segments"] if s.get("visualizer", "image") == "image"]
+                candidates = [s for s in detail["segments"] if s.get("visualizer", "image") == "image" and not s.get("binding")]
                 indices = [s["index"] for s in candidates if body["batch"] == "all" or not self.asset(p, "images", f"segment_{s['index']}", [".png", ".jpg", ".jpeg", ".webp"])]
                 opening = bool(self.opening_on(detail["state"]) and (body["batch"] == "all" or not detail["opening"]["visual"]))
                 if not indices and not opening:
@@ -1731,6 +1821,8 @@ class Studio:
             if step == "5":
                 # Agent may also deliver subtitles beside the video.
                 paths = [p / "final_video_3x4.mp4"] if body.get("mode") == "three_by_four" else list(p.glob("final_video*" if body.get("mode") == "agent" else "final_video*.mp4"))
+                if (p / media_catalog.SOURCE_FILE) not in paths:
+                    paths.append(p / media_catalog.SOURCE_FILE)
                 paths = [f for f in paths if f.is_file()]
             if step == "6":
                 # A design session adds HTML of its own; the covers are kept when it is rendered.
@@ -1740,7 +1832,7 @@ class Studio:
             if body.get("mode") == "agent":
                 from context import prepare
                 instructions = body.get("instructions", "").strip()
-                if step == "1" and self.writing_options(self.state(p))["mode"] == "direct" and not instructions:
+                if step == "1" and self.writing_options(self.state(p))["mode"] == "direct" and not instructions and not self.state(p).get("brief"):
                     raise ValueError("Supply a topic and writing instructions for direct Agent writing.")
                 launch = prepare(self, p, {"step": step, "headless": True, "revise": bool(body.get("revise")),
                                             "instructions": instructions})
@@ -1902,6 +1994,8 @@ class Studio:
                 return
             if job["step"] == "5":
                 # Either kind of assembly leaves the 3:4 copy matching its panel settings.
+                if not media_catalog.active(state, p) and job.get("mode") != "three_by_four":
+                    (p / media_catalog.SOURCE_FILE).unlink(missing_ok=True)
                 state.pop("three_by_four_stale", None)
                 if job.get("mode") == "three_by_four":
                     # Only the 3:4 copy changed: the landscape master and later steps stay as they were.
@@ -1961,6 +2055,8 @@ class Studio:
             if type(index) is not int or index not in available:
                 raise ValueError("Choose segment numbers that exist in this project.")
             queued = self.queued(project_id)
+            if not body.get("remove") and index in media_catalog.active(self.state(p)):
+                raise Conflict("Release the library visual before generating.")
             if body.get("remove"):
                 if queued:
                     if index == 0:
@@ -2101,11 +2197,39 @@ class Handler(BaseHTTPRequestHandler):
         studio = self.server.studio
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if method == "POST" and parts == ["api", "discovery", "import"]:
+                return self.json(studio.news.store.ingest(self.rfile, length, query.get("name", [""])[0]))
+            if method == "GET" and len(parts) == 4 and parts[:3] == ["api", "media", "catalog"]:
+                return self.media(studio.news.store.original(parts[3]))
+            if method == "GET" and len(parts) == 4 and parts[:3] == ["api", "media", "poster"]:
+                with studio.news.preview_slots:
+                    return self.media(studio.news.store.poster(parts[3], query.get("online")==["1"]))
             if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "voice-reference" and method == "POST":
                 return self.json(studio.import_voice_reference(parts[2], query.get("name", [""])[0], self.rfile, length))
             if not 0 <= length <= 8_000_000:
                 raise ValueError("Request too large.")
             body = json.loads(self.rfile.read(length)) if length else {}
+            if len(parts) == 3 and parts[:2] == ["api", "discovery"]:
+                if method == "GET" and parts[2] == "topics":
+                    return self.json(studio.news.snapshot())
+                if method == "GET" and parts[2] == "assets":
+                    return self.json(studio.news.store.items("asset"))
+                if method == "POST":
+                    return self.json(studio.news.action(parts[2], body))
+            if len(parts) == 4 and parts[:2] == ["api", "projects"]:
+                pid, op = parts[2:]
+                if method == "GET" and op == "materials":
+                    return self.json(studio.news.materials(pid, int(query.get("index", [0])[0])))
+                if method == "POST" and op == "brief":
+                    return self.json(studio.news.brief(pid, body))
+                if method == "GET" and op == "sources":
+                    return self.json(read_json(studio.project(pid) / media_catalog.SOURCE_FILE, {}))
+                if method == "POST" and op == "collect":
+                    return self.json(studio.news.collect(pid, body["query"]))
+                if method == "POST" and op == "apply-media":
+                    return self.json(media_catalog.apply(studio, pid, body))
+                if method == "POST" and op == "release-media":
+                    return self.json(media_catalog.release(studio, pid, body))
             if parts == ["api", "service"] and method == "GET":
                 return self.json({"pid": os.getpid(), "protocol": service.PROTOCOL})
             if parts == ["api", "service", "stop"] and method == "POST" and getattr(self.server, "shared", False):
@@ -2173,6 +2297,8 @@ class Handler(BaseHTTPRequestHandler):
                 with studio.lock:
                     if method == "GET":
                         return self.json(studio.projects())
+                    if body.get("topic"):
+                        return self.json(studio.news.create(body))
                     return self.json(studio.create(body, cli_project=query.get("cli") == ["1"]))
             if parts == ["api", "projects", "open"] and method == "POST":
                 return self.json(studio.open_existing(body))
@@ -2420,4 +2546,6 @@ def serve(engine, data, args):
 
 
 if __name__ == "__main__":
+    # Lazy imports in job and catalogue handlers must share this process's Conflict class.
+    sys.modules["server"] = sys.modules[__name__]
     main()

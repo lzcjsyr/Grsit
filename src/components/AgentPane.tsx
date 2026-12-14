@@ -28,6 +28,7 @@ export default function AgentPane({
   onClose,
   onError,
   directWriting,
+  hasBrief,
   noWritingSkill = false,
   agent,
   disabled,
@@ -42,6 +43,7 @@ export default function AgentPane({
   onClose: () => void;
   onError: (message: string) => void;
   directWriting: boolean;
+  hasBrief?: boolean;
   noWritingSkill?: boolean;
   agent: AgentId;
   disabled: boolean;
@@ -204,6 +206,8 @@ export default function AgentPane({
                   ? "Activate Agent, then type what you want to review or change."
                   : step === "6"
                   ? "Your cover copy, sizes and style are prepared. Direct Agent to design covers in HTML and Three.js here."
+                  : hasBrief
+                  ? "The confirmed topic and sources are ready. Activate Agent to start writing from the brief."
                   : step === "1" && noWritingSkill
                   ? "No writing skill is selected. Give Agent your writing instructions here."
                   : directWriting

@@ -70,6 +70,8 @@ import MetadataCandidates, {
 import LibraryPanel from "./components/LibraryPanel";
 import BrandMark from "./components/BrandMark";
 import WritingSetup from "./components/WritingSetup";
+import { BriefPanel } from "./components/TopicCenter";
+import MediaDesk from "./components/MediaDesk";
 import VisualDirection, { type DirectionHandle } from "./components/VisualDirection";
 import VisualImageControls from "./components/VisualImageControls";
 import CoverSetup from "./components/CoverSetup";
@@ -225,6 +227,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   const agentHandle = useRef<AgentHandle>(null);
   // Visuals: the list of a part's images and clips, and the motion clip open in its preview.
   const [picker, setPicker] = useState<PickerAnchor | null>(null);
+  const [mediaOpen, setMediaOpen] = useState(false);
   const [clipView, setClipView] = useState<{ index: number; take: string } | null>(null);
   useEffect(() => {
     setPicker(null);
@@ -871,8 +874,9 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
       const numbers = visualScope === "selected"
         ? parseSegmentNumbers(visualNumbers, [...(openingEnabled ? [0] : []), ...detail.segments.map((s) => s.index)])
         : undefined;
-      const targets = detail.segments.filter((s) => numbers ? numbers.includes(s.index) : visualScope === "all" || !s.visual);
+      const targets = detail.segments.filter((s) => !s.binding && (numbers ? numbers.includes(s.index) : visualScope === "all" || !s.visual));
       const opening = openingEnabled && (numbers ? numbers.includes(0) : visualScope === "all" || !detail.opening.visual);
+      if (!opening && !targets.length) throw new Error(t("No unlocked visuals need generation."));
       const needs: NeedId[] = [];
       if (opening || targets.some((s) => s.visualizer !== "hf")) needs.push("images");
       if (!String(detail.summary.summary || "").trim() || detail.state.summary_stale) needs.push("direction");
@@ -936,6 +940,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   }
   /** Why a part's visual cannot change right now, or "" when it can. */
   function takeLock(index: number) {
+    if (detail?.segments.find(s=>s.index===index)?.binding) return "Release the library visual before switching versions.";
     if (autoRunning) return "Wait for auto production to finish.";
     if (activeJob) return "Wait for the running job to finish.";
     if (agentSegments.includes(index) || (activeAgent && detail?.state.agent_active?.step !== "4"))
@@ -1481,6 +1486,10 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                       <Save size={13} /> {t("Save changes")}
                     </button>
                   )}
+                  {["1","2","4","5"].includes(step) && <button className="button small" onClick={()=>setMediaOpen(true)}
+                    disabled={busy || !!unsaved || jobLock || activeAgent}>
+                    {step==="4" && segment?.binding ? t("Locked media") : t("Media library")}
+                  </button>}
                   {step === "2" && <SegmentationControls settings={keySettings.step2 || {}} disabled={busy || activeAgent || jobLock}
                     onChange={(patch) => saveSettings("step2", patch)} />}
                   {step === "4" && <select className="visual-generation-scope" aria-label={t("Generation scope")}
@@ -1523,6 +1532,8 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               <div className="stage-content">
                 {step === "1" ? (
                   <div className="manuscript-workspace">
+                    {detail.state.brief && <BriefPanel key={detail.state.brief.created} brief={detail.state.brief}
+                      id={detail.id} review={detail.state.brief_review} disabled={busy||!!unsaved||jobLock||activeAgent} updated={setDetail}/>}
                     {writing && <WritingSetup value={writing} bootstrap={bootstrap}
                       disabled={busy || activeAgent || jobLock} pending={writingPending}
                       onChange={editWriting} onEditSkill={() => openLibrary()}
@@ -1643,6 +1654,15 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                   </>
                 ) : (
                   <div className={`media-workspace${step === "3" ? " voice-workspace" : step === "4" ? " visuals-workspace" : step === "6" ? " covers-workspace" : ""}`}>
+                    {(step==="4" || step==="5") && !!detail.state.media_issues?.length && <div className="desk-error">
+                      {detail.state.media_issues.map(m=>m.index+" · "+t(m.reason)).join(" / ")}
+                    </div>}
+                    {step==="5" && detail.state.brief_review && <div className="desk-error">
+                      {t("Check your manuscript against the updated brief before assembly.")}
+                    </div>}
+                    {step==="5" && assemblyAgent && detail.segments.some(s=>s.binding) && <div className="desk-error">
+                      {t("Choose standard assembly for library media.")}
+                    </div>}
                     {step === "5" && <AssemblyEditing settings={step5Settings} edit={detail.assembly_edit} library={bootstrap?.library}
                       active={detail.state.agent_active?.step === "5"} locked={busy || unsaved || jobLock || (activeAgent && detail.state.agent_active?.step !== "5")}
                       onChange={(patch) => saveSettings("step5", patch)} onDesign={(revise) => activateFor(undefined, undefined, revise)}
@@ -2178,6 +2198,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                 onClose={() => setAgentVisible(false)}
                 onError={notice}
                 directWriting={step === "1" && writing?.mode === "direct"}
+                hasBrief={step==="1" && !!detail.state.brief && writing?.mode==="direct"}
                 noWritingSkill={step === "1" && writing?.agent_skill === ""}
                 agent={selectedAgent(keySettings, step)}
                 disabled={busy || unsaved || activeAgent || jobLock}
@@ -2269,7 +2290,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
           takes={takesOf(picker.index)} selected={takeOf(picker.index)} version={version}
           opening={picker.index === 0} locked={Boolean(takeLock(picker.index))} lockReason={takeLock(picker.index)}
           generating={jobCovers("static") || jobCovers("opening")}
-          newImageLock={imageLock()}
+          newImageLock={detail.segments.find(s=>s.index===picker.index)?.binding ? takeLock(picker.index) : imageLock()}
           queue={queuedParts.includes(picker.index) ? "queued" : jobLock || queuedJob ? "add" : ""}
           newImageLabel={queuedParts.includes(picker.index) ? "Remove from queue"
             : jobLock || queuedJob ? (picker.index === 0 ? "Queue new background" : "Queue new image")
@@ -2303,7 +2324,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
             title={`${partName(clipView.index)} · ${takeName(takes, take)}`}
             inUse={takeOf(clipView.index) === take.id}
             narration={clipView.index === 0 ? "" : detail.segments.find((s) => s.index === clipView.index)?.content || ""}
-            revisable={clipView.index !== 0}
+            revisable={clipView.index !== 0 && !take.library}
             agentHere={agentSegments.includes(clipView.index) && takeOf(clipView.index) === take.id}
             agentElsewhere={elsewhere}
             locked={Boolean(lock)} lockReason={lock}
@@ -2320,6 +2341,9 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
             onClose={() => setClipView(null)} />
         );
       })()}
+      {mediaOpen && detail && <MediaDesk close={()=>{setMediaOpen(false); void load(detail.id);}}
+        project={{detail,segment:step==="2" || step==="4" ? segment : undefined,
+          update:updated=>{setDetail(updated);initializeDraft(updated,step);setMediaOpen(false);}}}/>}
       {modal && modal !== "settings" && modal !== "library" && (
         <div className="modal-backdrop">
           <section

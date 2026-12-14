@@ -244,9 +244,9 @@ def kind_of(selection: str | None) -> str | None:
     return "image" if selection.startswith("still-") else "hf"
 
 
-def newest(p: Path, index: int, kind: str) -> str | None:
+def newest(p: Path, index: int, kind: str, *, exclude=()) -> str | None:
     """The take a segment switching to this kind uses: its newest still, or its newest rendered clip."""
-    takes = [t for t in listing(p, index) if t["kind"] == kind]
+    takes = [t for t in listing(p, index) if t["kind"] == kind and t["id"] not in exclude]
     if kind == "motion":
         rendered = [t for t in takes if t["file"] and motion(p, t["dir"])["video_current"]]
         takes = rendered or takes

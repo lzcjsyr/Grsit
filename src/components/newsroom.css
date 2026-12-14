@@ -1,0 +1,84 @@
+.desk-tab,.desk-sidebar button,.desk-head,.desk-row,.desk-check,.desk-row a,.desk-note {
+  display:flex; align-items:center; gap:8px;
+}
+.desk-tab { height:30px; flex:none; padding:0 10px; color:var(--text-2); border-radius:var(--radius); font-size:var(--fs-s); }
+.desk-tab:hover,.desk-sidebar button:hover,.desk-results>button:hover {background:var(--bg-3); color:var(--text)}
+.desk-tab[aria-pressed=true],.desk-sidebar [aria-pressed=true],.desk-results>button[aria-pressed=true] {
+  color:var(--accent-hi); background:var(--accent-soft);
+}
+.desk-surface {
+  position:fixed; inset:40px 0 0; display:flex; flex-direction:column; min-height:0;
+  background:var(--bg-1); z-index:1080; color:var(--text); font-size:14px; line-height:1.55;
+}
+.project-workspace .desk-surface {top:0; z-index:1300}
+.desk-surface :is(h2,h3,h4,p),.desk-source p { margin:0; overflow-wrap:anywhere }
+.desk-surface h2 {font-size:21px; line-height:1.45; letter-spacing:-.02em}
+.desk-surface h3 {font-size:16px; margin-top:12px}
+.desk-surface h4 {color:var(--text-3); font-size:12px; margin:20px 0 4px}
+.desk-surface small, .desk-source small,.brief-panel small {display:block; font-size:12px; color:var(--text-3); overflow-wrap:anywhere}
+.desk-head {padding:14px 24px; border-bottom:1px solid var(--line-2); gap:14px}
+.desk-head > svg {color:var(--accent)}
+.desk-head small {flex:1; min-width:0}
+.desk-grid {
+  flex:1; min-width:0; min-height:0; display:grid; gap:1px; background:var(--line-2);
+  grid-template-columns:clamp(176px,18vw,240px) minmax(260px,.92fr) minmax(350px,1.15fr);
+  grid-template-rows:minmax(0,1fr); margin:0; padding:0; border:none;
+}
+.desk-grid > * {overflow:auto; min-width:0; padding:20px; background:var(--bg-1); scrollbar-gutter:stable}
+.desk-grid .desk-sidebar {padding:18px 12px; background:var(--bg-0)}
+.desk-sidebar button {padding:10px 12px; width:100%;border-radius:var(--radius); color:var(--text-2); margin-bottom:4px}
+.desk-sidebar :is(div,p,h4,small,strong) {padding:6px 8px; overflow-wrap:anywhere; white-space:normal}
+.desk-sidebar div,.desk-sidebar p {font-size:13px;color:var(--text-2)}
+.desk-sidebar div small {padding:0}
+.desk-grid .desk-results {padding:10px}
+.desk-results>button,.desk-source {display:grid; gap:7px; padding:16px; text-align:left; width:100%; border-bottom:1px solid var(--line-2); overflow-wrap:anywhere}
+.desk-results>button[aria-pressed=true] {box-shadow:inset 3px 0 var(--accent)}
+.desk-results>button strong {font-size:15px;line-height:1.55}
+.desk-results>button strong svg {vertical-align:middle;margin-right:6px}
+.desk-grid .desk-tile {grid-template-columns:minmax(70px,26%) 1fr;column-gap:12px}
+.desk-tile > img {grid-area:1/1/4/2;width:100%;max-height:105px;aspect-ratio:1.55;object-fit:contain;background:var(--bg-media);border-radius:var(--radius)}
+.desk-tile > :not(img) {grid-column:2}
+.desk-sidebar label {margin-top:14px}
+.desk-results>.desk-row {margin:6px 4px 13px}
+.desk-inspector {padding:24px clamp(15px,2.4vw,42px);background:var(--bg-2)}
+.desk-wide {grid-column:2/-1; padding:32px max(24px,calc((100% - 760px)/2))}
+.desk-row {flex-wrap:wrap}
+.desk-row>small,.desk-row>input,.desk-row>label {flex:1;min-width:90px}
+.desk-row>select {max-width:155px}
+.desk-list,.desk-form,.desk-surface label:not(.desk-check) {display:flex; flex-direction:column; gap:14px; min-width:0}
+.desk-surface label:not(.desk-check) {gap:6px}
+.desk-surface label {font-size:13px; color:var(--text-2)}
+.desk-form {gap:18px}
+.desk-surface :is(input:not([type=checkbox]),textarea,select) {
+  box-sizing:border-box;width:100%;min-width:0; border:1px solid var(--line-3);border-radius:var(--radius);
+  background:var(--bg-input);color:var(--text);font:inherit;padding:9px 11px;line-height:1.5
+}
+.desk-surface textarea {resize:vertical}
+.desk-check input {accent-color:var(--accent);flex:none}
+.desk-list>.button,.desk-form>.button {min-height:37px}
+.desk-inspector :is(video,.desk-poster) {max-height:32vh; object-fit:contain; width:100%; background:var(--bg-media); border-radius:var(--radius)}
+.desk-source {border:1px solid var(--line-2);border-radius:var(--radius); background:var(--bg-1);gap:9px}
+.desk-source .desk-row {justify-content:space-between}
+.desk-surface a,.desk-source a,.desk-source button,.brief-panel summary,.desk-review summary {color:var(--accent-hi); cursor:pointer; text-decoration:none; overflow-wrap:anywhere}
+.desk-source p,.desk-results p,.desk-empty p {color:var(--text-2);font-size:13px}
+.desk-results p {padding:12px}
+.desk-empty {display:grid;justify-items:center;align-content:center;gap:16px;padding:12vh 10%;text-align:center}
+.desk-empty svg {color:var(--accent)}
+.desk-error,.desk-surface .desk-error,.desk-note {color:var(--warn); padding:9px 20px; background:var(--warn-soft);font-size:13px;overflow-wrap:anywhere}
+.desk-error small,.desk-surface .desk-error small {color:inherit}
+.desk-range {display:flex; align-items:end;gap:10px;flex-wrap:wrap}
+.desk-range label {max-width:120px}
+.desk-range small {flex-basis:100%}
+.desk-review,.brief-panel {border:1px solid var(--line-3); border-radius:var(--radius); background:var(--bg-1);padding:13px; font-size:13px}
+.desk-review summary,.brief-panel summary {font-weight:600}
+.desk-review[open] summary,.brief-panel[open] summary {margin-bottom:15px}
+.brief-panel {max-height:320px;overflow:auto;margin-bottom:8px;flex:none}
+.brief-panel .desk-list {margin-top:12px}
+.brief-panel .desk-row {margin:10px 0}
+.brief-panel .desk-row input {min-width:140px}
+@media(max-width:950px){
+ .desk-grid {grid-template-columns:160px minmax(214px,.9fr) minmax(310px,1.3fr)}
+ .desk-head {padding:12px}
+ .desk-tab {padding:0 6px}
+ .desk-grid .desk-inspector {padding:14px}
+}

@@ -23,6 +23,8 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
   });
   const result = await response.json();
+  if (response.status === 404 && path.startsWith("/discovery/"))
+    throw new Error("Finish running jobs, then restart the Grist service to use the new features.");
   if (!response.ok)
     throw new Error(
       result.error || "The project service could not complete this action.",
@@ -31,6 +33,15 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 }
 export function projectRoute(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
+}
+export function catalogMedia(id: string) {
+  const key = token ? `?token=${encodeURIComponent(token)}` : "";
+  return `${origin}/api/media/catalog/${encodeURIComponent(id)}${key}`;
+}
+export function catalogPoster(id: string, online = false) {
+  const params = new URLSearchParams({online: online ? "1" : "0"});
+  if (token) params.set("token",token);
+  return `${origin}/api/media/poster/${encodeURIComponent(id)}?${params}`;
 }
 export function media(id: string, path: string, version = 0) {
   return `${origin}/api/media?project=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}&v=${version}`;

@@ -58,8 +58,10 @@ def options_from(body):
 def blocked(studio, detail, options):
     """Why automatic production cannot start from this manuscript, or None."""
     from server import first_text
+    if "5" in options["steps"] and detail["state"].get("media_issues"):
+        return "Review library media before assembly."
     if "1" in options["steps"] and next_job(studio, detail["id"], "1", options, set(), detail):
-        if studio.writing_options(detail["state"])["mode"] == "direct" and not options["instructions"].strip():
+        if studio.writing_options(detail["state"])["mode"] == "direct" and not options["instructions"].strip() and not detail["state"].get("brief"):
             return "Supply a topic and writing instructions for direct Agent writing."
         return None
     if not detail["ready"]["1"]:
@@ -90,6 +92,8 @@ def next_job(studio, project_id, step, options, done, d=None):
             return "segments", {"step": "2"}
         return None
     if step in {"3", "4"}:
+        if step == "4" and not opening and all(s.get("binding") for s in d["segments"]) and d["segments"]:
+            return None
         # A missing content summary is written by the visuals job itself; an existing one only on request,
         # since a new summary outdates every visual.
         if step == "4" and "summary" not in done and str(d["summary"].get("summary", "")).strip() \
@@ -100,7 +104,8 @@ def next_job(studio, project_id, step, options, done, d=None):
             return None
         whole = everything or (stale is not None and not stale["segments"])
         outdated = set(stale["segments"]) if stale else set()
-        indices = [s["index"] for s in d["segments"] if whole or not s[made] or s["index"] in outdated]
+        indices = [s["index"] for s in d["segments"] if (whole or not s[made] or s["index"] in outdated)
+                   and not (step == "4" and s.get("binding"))]
         with_opening = bool(opening and (whole or not d["opening"][made] or 0 in outdated))
         if not indices and not with_opening:
             return None
@@ -175,7 +180,7 @@ def plan_with_settings(studio, project_id, options):
             job = work.get("voice") or work.get("visuals")
             # A new content summary outdates every visual, so all of them follow it.
             if "summary" in work:
-                indices, opening = list(kinds), studio.opening_on(d["state"])
+                indices, opening = [s["index"] for s in d["segments"] if not s.get("binding")], studio.opening_on(d["state"])
             else:
                 indices, opening = (job["indices"], job["opening"]) if job else ([], False)
             entry.update(segments=len(indices), opening=bool(opening))
