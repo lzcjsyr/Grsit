@@ -70,10 +70,16 @@ class Store:
             raise ValueError("Select an existing asset.")
         return self.path(asset)
 
-    def ingest(self, src, length, name, *, remote=None):
+    def ingest(self, src, length, name, *, remote=None, youtube_id="", start_ms=0):
         ext = Path(name).suffix.lower()
         if ext not in takes.STILLS + takes.VIDEOS or not 0 < length <= LIMIT:
             raise ValueError("Choose a supported image or video up to 512 MB.")
+        info = remote or {}
+        if youtube_id:
+            from youtube_search import watch_url
+            if remote or ext not in takes.VIDEOS or not 0 <= start_ms <= 14_400_000:
+                raise ValueError("Select the matching local video and check its start time.")
+            info = {"url": watch_url(youtube_id)}
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             path = Path(tmp) / ("input" + ext)
             with path.open("wb") as target:
@@ -87,7 +93,9 @@ class Store:
                             raise ValueError("Incomplete media upload.")
                         target.write(chunk)
                         remaining -= len(chunk)
-            return self.register(path, name, remote or {})
+            item = self.register(path, name, info)
+            # Pass the user's mark back to the inspector, keeping the original review intact.
+            return {**item, "start_ms": start_ms} if youtube_id else item
 
     def poster(self, ident, online=False):
         asset = self.get("online" if online else "asset", ident)

@@ -31,6 +31,8 @@ import opening
 import exports
 import media_catalog
 import newsroom
+import youtube_search
+import clip_suggestions
 import autorun
 import local_voice
 import service
@@ -467,10 +469,13 @@ class Studio:
         return raw.resolve()
 
     def set_credentials(self, keys):
-        if not isinstance(keys, dict) or any(k not in PROVIDER_KEYS or not isinstance(v, str) or not v.strip() or len(v) > 2400 or any(ord(c) < 32 or ord(c) == 127 for c in v) for k, v in keys.items()):
+        if not isinstance(keys, dict) or any(k not in PROVIDER_KEYS | {youtube_search.KEY} or not isinstance(v, str) or not v.strip() or len(v) > 2400 or any(ord(c) < 32 or ord(c) == 127 for c in v) for k, v in keys.items()):
             raise ValueError("Invalid provider credentials.")
         with self.lock:
+            changed = self.credentials.get(youtube_search.KEY) != keys.get(youtube_search.KEY)
             self.credentials = dict(keys)
+            if changed and hasattr(self, "_news"):
+                self.news.youtube.reset()
 
     def state(self, p: Path):
         state = read_json(p / ".studio/state.json", {"stale": {}, "reviewed": {}, "settings": {}, "source": "", "events": []})
@@ -1893,7 +1898,7 @@ class Studio:
                     shutil.rmtree(takes.folder(p, int(index)) / take, ignore_errors=True)
                 raise
             try:
-                process.stdin.write(json.dumps(self.credentials) + "\n")
+                process.stdin.write(json.dumps({k: v for k, v in self.credentials.items() if k in PROVIDER_KEYS}) + "\n")
                 process.stdin.close()
             except BrokenPipeError:
                 pass  # The monitor will report the worker's startup error.
@@ -2198,7 +2203,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if method == "POST" and parts == ["api", "discovery", "import"]:
-                return self.json(studio.news.store.ingest(self.rfile, length, query.get("name", [""])[0]))
+                return self.json(studio.news.store.ingest(self.rfile, length, query.get("name", [""])[0],
+                                 youtube_id=query.get("youtube", [""])[0], start_ms=int(query.get("start_ms", [0])[0])))
             if method == "GET" and len(parts) == 4 and parts[:3] == ["api", "media", "catalog"]:
                 return self.media(studio.news.store.original(parts[3]))
             if method == "GET" and len(parts) == 4 and parts[:3] == ["api", "media", "poster"]:
@@ -2210,6 +2216,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Request too large.")
             body = json.loads(self.rfile.read(length)) if length else {}
             if len(parts) == 3 and parts[:2] == ["api", "discovery"]:
+                if method == "GET" and parts[2] == "youtube":
+                    return self.json(studio.news.youtube.status())
                 if method == "GET" and parts[2] == "topics":
                     return self.json(studio.news.snapshot())
                 if method == "GET" and parts[2] == "assets":
@@ -2218,6 +2226,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(studio.news.action(parts[2], body))
             if len(parts) == 4 and parts[:2] == ["api", "projects"]:
                 pid, op = parts[2:]
+                if method == "GET" and op == "youtube":
+                    return self.json(studio.news.youtube.project_results(newsroom.source.key(str(studio.project(pid)))))
                 if method == "GET" and op == "materials":
                     return self.json(studio.news.materials(pid, int(query.get("index", [0])[0])))
                 if method == "POST" and op == "brief":
@@ -2228,6 +2238,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(studio.news.collect(pid, body["query"]))
                 if method == "POST" and op == "apply-media":
                     return self.json(media_catalog.apply(studio, pid, body))
+                if method == "POST" and op == "suggest-clip":
+                    return self.json(clip_suggestions.recommend(studio, pid, body))
                 if method == "POST" and op == "release-media":
                     return self.json(media_catalog.release(studio, pid, body))
             if parts == ["api", "service"] and method == "GET":
@@ -2518,9 +2530,12 @@ def main():
 
 
 def serve(engine, data, args):
+    dev_key = os.environ.pop(youtube_search.KEY, "")
     studio = Studio(engine, data, Path(args.workspace))
     if args.shared:
         studio.set_credentials(json.loads(sys.stdin.readline()))
+    elif dev_key:
+        studio.set_credentials({youtube_search.KEY: dev_key})
     token = os.environ.get("STUDIO_TOKEN") or secrets.token_hex(32)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.studio, server.token, server.shared = studio, token, args.shared

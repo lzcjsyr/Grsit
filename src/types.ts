@@ -77,6 +77,7 @@ export interface Article {
   id: string; title: string; summary: string; host: string; url: string; published: number | null; revision: string;
 }
 export interface Brief {
+  english?: string;
   title: string; angle: string; audience: string; style: string; query: string; created: number; sources: Article[];
 }
 export interface MediaBinding {

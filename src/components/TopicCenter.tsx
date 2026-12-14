@@ -6,16 +6,19 @@ import { api, projectRoute } from "../api";
 import { useI18n } from "../i18n";
 import type { Article, Brief, Detail } from "../types";
 import "./newsroom.css";
+import { searchIdeas } from "../youtube";
 
 interface Settings {
   revision: number; feeds: string[]; keywords: string; exclude: string; audience: string; style: string;
-  interval: number; hours: number; count: number; ai: boolean; auto_media: boolean;
+  interval: number; hours: number; count: number; ai: boolean; auto_media: boolean; auto_youtube?: boolean;
 }
 interface Topic {
+  english?: string;
   id: string; title: string; angle: string; mark: string; published: number | null;
   sources: Article[]; sites: number; matches: string[]; archived?: boolean;
 }
 interface Desk {
+  youtube?: {enabled: boolean; configured: boolean};
   topics: Topic[]; last: number; running: boolean; settings: Settings; error: string;
   sources: {url: string; error?: string; last: number; count: number}[];
 }
@@ -77,7 +80,7 @@ export function BriefPanel({brief,id,review,disabled,updated}: {
   </details>;
 }
 
-function Preferences({value, save, busy}: {value: Settings; save: (s: Settings) => void; busy: boolean}) {
+function Preferences({value, save, busy, youtube}: {value: Settings; save: (s: Settings) => void; busy: boolean; youtube: boolean}) {
   const {t} = useI18n();
   const [draft, set] = useState(value);
   return <form className="desk-form" onSubmit={e => { e.preventDefault(); save(draft); }}>
@@ -101,11 +104,16 @@ function Preferences({value, save, busy}: {value: Settings; save: (s: Settings) 
       {t("Suggest angles with the summary model. Sends headlines, excerpts and audience preferences. Usage charges may apply.")}</label>
     <label className="desk-check"><input type="checkbox" checked={draft.auto_media} onChange={e => set({...draft,auto_media:e.target.checked})}/>
       {t("Search Wikimedia Commons with the chosen terms when creating a project")}</label>
+    <label className="desk-check"><input type="checkbox" checked={youtube && !!draft.auto_youtube} disabled={!youtube}
+      onChange={e=>set({...draft, auto_youtube:e.target.checked})}/>
+      {t("Search YouTube by default when creating a project")}</label>
+    {!youtube && <small>{t("Set up YouTube in the media library to enable automatic search.")}</small>}
     <button className="button primary" disabled={busy}>{t("Save and refresh")}</button>
   </form>;
 }
 
-function TopicDetail({topic, busy, mark, create, auto}: {
+function TopicDetail({topic, busy, mark, create, auto, youtube, autoYoutube}: {
+  youtube: boolean; autoYoutube: boolean;
   topic: Topic; busy: boolean; auto: boolean; mark: (action: string) => void;
   create: (body: Record<string,string|boolean>) => void;
 }) {
@@ -113,6 +121,9 @@ function TopicDetail({topic, busy, mark, create, auto}: {
   const [angle, setAngle] = useState(topic.angle || topic.title);
   const [query, setQuery] = useState(topic.matches.join(" ") || topic.title.slice(0,36));
   const [collect, setCollect] = useState(auto);
+  const [findVideo,setFindVideo] = useState(autoYoutube);
+  const english = topic.english || searchIdeas(topic.title,"").english;
+  const search = collect || (youtube && findVideo);
   const [location, setLocation] = useState(localStorage.getItem("studio-location") || "");
   const [request] = useState(() => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
   return <div className="desk-list">
@@ -128,18 +139,26 @@ function TopicDetail({topic, busy, mark, create, auto}: {
       <textarea rows={2} value={angle} onChange={e => setAngle(e.target.value)} maxLength={230}/></label>
     <label>{t("Media search terms")}
       <input value={query} maxLength={100} onChange={e => setQuery(e.target.value)}/></label>
+    {english && <div className="desk-row">
+      <button className="button small" onClick={()=>setQuery(topic.matches.join(" ") || topic.title.slice(0,36))}>{t("Original terms")}</button>
+      <button className="button small" onClick={()=>setQuery(english.slice(0,100))}>{t("English terms")} · {english}</button>
+    </div>}
     <label className="desk-check"><input type="checkbox" checked={collect} onChange={e=>setCollect(e.target.checked)}/>
       {t("Search Wikimedia Commons with the chosen terms when creating a project")}</label>
+    <label className="desk-check"><input type="checkbox" checked={youtube && findVideo} disabled={!youtube}
+      onChange={e=>setFindVideo(e.target.checked)}/>
+      {t("Search YouTube using these terms")}</label>
+    {!youtube && <small>{t("Set up YouTube in the media library to enable automatic search.")}</small>}
     <div className="desk-row">
       <input value={location} placeholder={t("Default project folder")} onChange={e=>setLocation(e.target.value)}/>
       {isTauri() && <button className="button" aria-label={t("Choose folder")} onClick={async () => {
         const folder=await open({directory:true}); if(typeof folder==="string") setLocation(folder);
       }}><FolderOpen size={16}/></button>}
     </div>
-    <button className="button primary" disabled={busy || !angle.trim() || (collect && !query.trim())} onClick={() => create({
+    <button className="button primary" disabled={busy || !angle.trim() || (search && !query.trim())} onClick={() => create({
       name:angle,angle,query,location,request_id:request,topic:topic.id,source_revision:topic.sources[0].revision,
-      auto_media:collect,
-    })}>{collect ? t("Create project and find media") : t("Create project from topic")}</button>
+      auto_media:collect,auto_youtube:youtube && findVideo,
+    })}>{search ? t("Create project and find media") : t("Create project from topic")}</button>
     <h3>{t("Reports for research")} · {topic.sources.length}</h3>
     <Sources items={topic.sources}/>
   </div>;
@@ -170,6 +189,7 @@ export default function TopicCenter({close,canCreate,onProject}: {close:()=>void
   const rows=view==="suggested" ? list.slice(0,desk?.settings.count) : list;
   const current=rows.find(x=>x.id===id) || rows[0];
   const refresh=()=>api("/discovery/refresh", {});
+  const youtube = !!desk?.youtube?.enabled && !!desk.youtube.configured;
   return <section className="desk-surface" aria-label={t("Topic center")}>
     <header className="desk-head"><Newspaper size={22}/><h2>{t("Topic center")}</h2>
       <small>{t("Last successful refresh")} · {stamp(desk?.last)}</small>
@@ -187,7 +207,7 @@ export default function TopicCenter({close,canCreate,onProject}: {close:()=>void
           {new URL(f.url).hostname}<small>{f.count} · {stamp(f.last)}</small>{f.error && <small>{f.error}</small>}
         </div>)}
       </aside>
-      {view==="prefs" ? <div className="desk-wide"><Preferences value={desk.settings} busy={busy || desk.running} save={value=>action(async()=>{
+      {view==="prefs" ? <div className="desk-wide"><Preferences value={desk.settings} youtube={youtube} busy={busy || desk.running} save={value=>action(async()=>{
         await api("/discovery/settings",value); await refresh(); setView("suggested");
       })}/></div> : <>
         <div className="desk-results">
@@ -199,6 +219,7 @@ export default function TopicCenter({close,canCreate,onProject}: {close:()=>void
           {!rows.length && <p>{desk.running ? t("Gathering reports…") : t("No results in this view. Review your filters or refresh.")}</p>}
         </div>
         <div className="desk-inspector">{current ? <TopicDetail key={current.id+current.sources[0].revision+(current.angle||"")} topic={current} busy={busy} auto={desk.settings.auto_media}
+          youtube={youtube} autoYoutube={!!desk.settings.auto_youtube}
           mark={choice=>action(async()=>{ await api("/discovery/mark",{id:current.id,action:choice}); })}
           create={body=>action(async()=>{
             if(!canCreate) throw new Error(t("Up to five projects can be open. Close a tab to open another."));

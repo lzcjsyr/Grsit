@@ -72,6 +72,7 @@ const groups: { id: KeyGroup; title: string; description: string; icon: typeof I
   { id: "image", title: "Image generation", icon: Image,
     description: "Segment images, the opening background and covers. Google ADC uses your Google Cloud login instead of a key." },
   { id: "voice", title: "Voice", icon: Volume2, description: "Narration for every segment and the opening quote." },
+  { id: "media", title: "Media search", icon: Cloud, description: "Optional. Enable YouTube Data API v3 for this key in Google Cloud." },
 ];
 
 /** Saved provider keys, grouped by what they do, against what the project's settings need. */
@@ -191,7 +192,7 @@ export default function ApiKeysPanel({ settings, onStatus }: {
                     </span>
                   </div>
                   <p className="small-muted">
-                    {settings
+                    {provider.group === "media" ? t("Used only for YouTube search. Enable it in the media library.") : settings
                       ? uses.length ? t("This project uses it for: {uses}", { uses: uses.join(t(", ")) }) : t("Not used by this project's current settings.")
                       : t("Choose providers in a project's settings to see which keys it needs.")}
                   </p>

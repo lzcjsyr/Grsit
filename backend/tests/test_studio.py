@@ -901,7 +901,7 @@ class ProjectTests(unittest.TestCase):
     def test_saved_keys_override_environment_without_entering_project_data(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'test-environment-fallback'}), patch('server.subprocess.Popen') as spawn, patch('server.threading.Thread'):
-            self.studio.set_credentials({'DEEPSEEK_API_KEY': 'test-saved-secret'})
+            self.studio.set_credentials({'DEEPSEEK_API_KEY': 'test-saved-secret', 'YOUTUBE_API_KEY': 'discovery-only'})
             result = self.studio.run_job(self.p.name, {'step': '3', 'indices': [1]})
             first_environment = spawn.call_args.kwargs['env']
             self.assertEqual(first_environment['DEEPSEEK_API_KEY'], 'test-environment-fallback')

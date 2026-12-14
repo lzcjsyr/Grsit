@@ -3,12 +3,14 @@ import { Check, FileText, Film, Image, Import, Lock, Search, X } from "lucide-re
 import { api, catalogMedia, catalogPoster, projectRoute } from "../api";
 import { useI18n } from "../i18n";
 import type { Detail, MediaBinding, Segment } from "../types";
+import YouTubePane from "./YouTubePane";
 
 interface Found {
   id:string; name:string; url:string; kind:"image"|"video"; author:string; license:string; license_url:string;
   captured:string; size:number; thumb?:string;
 }
 interface Asset extends Found {
+  start_ms?:number;
   status:string; revision:number; width:number; height:number; duration:number; basis?:string; credit?:string;
   expires?:string; card?:string; linked?:boolean; match?:string[]; topic_match?:string[]; usable?:boolean; tags?:string;
 }
@@ -48,9 +50,57 @@ function Review({asset,save}:{asset:Asset;save:(a:Asset)=>void}){
   </details>;
 }
 
+function ShotSuggestions({asset, detail, segment, run, seek}:{
+  asset:Asset; detail:Detail; segment:Segment; run:Run; seek:(time:number)=>void;
+}){
+  const {t}=useI18n();
+  const [from,setFrom]=useState(0);
+  const [to,setTo]=useState(asset.duration);
+  const [model,setModel]=useState("gemini-3.5-flash");
+  const [allow,setAllow]=useState(false);
+  const [shots,setShots]=useState<{start_ms:number;end_ms:number;reason:string}[]>([]);
+  const valid=from>=0 && to<=asset.duration && to-from>=segment.playback_seconds;
+  function find(){
+    setShots([]);
+    run(async()=>{
+      try {
+        setShots(await api<typeof shots>(projectRoute(detail.id)+"/suggest-clip",{
+          asset:asset.id,grant:asset.revision,revision:detail.revision,index:segment.index,
+          from_ms:Math.round(from*1000),to_ms:Math.round(to*1000),allow_frames:allow,model,
+        }));
+      } finally {setAllow(false);}
+    });
+  }
+  return <details className="desk-review yt-shots">
+    <summary>{t("Suggest shots from this original")}</summary>
+    <div className="desk-list">
+      <small>{t("Sample the full file or narrow the interval. Review each suggestion before using it.")}</small>
+      <div className="desk-row">
+        <label>{t("From (seconds)")}<input type="number" min={0} step=".1" value={from}
+          onChange={e=>{setFrom(+e.target.value);setShots([]);}}/></label>
+        <label>{t("To (seconds)")}<input type="number" max={asset.duration} step=".1" value={to}
+          onChange={e=>{setTo(+e.target.value);setShots([]);}}/></label>
+      </div>
+      <label>{t("Google multimodal model")}<input maxLength={67} value={model}
+        onChange={e=>setModel(e.target.value)}/></label>
+      <label className="desk-check"><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/>
+        {t("I authorize sending up to 12 reduced frames and this segment's text to Google for this request. Charges may apply.")}</label>
+      {!valid && <small className="desk-error">{t("Choose an earlier start or a longer clip.")}</small>}
+      <button className="button" disabled={!valid || !allow || !model.trim()} onClick={find}>
+        {t("Find matching shots")}</button>
+      {shots.map(s=><article className="desk-source" key={s.start_ms}>
+        <p>{s.reason}</p>
+        <button className="button" onClick={()=>seek(s.start_ms/1000)}>
+          {t("Use start time")} · {(s.start_ms/1000).toFixed(2)} – {(s.end_ms/1000).toFixed(2)}
+        </button>
+      </article>)}
+    </div>
+  </details>;
+}
+
 function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget;run:Run;replace:(a:Asset)=>void}){
   const {t}=useI18n();
-  const [start,setStart]=useState(0);
+  const [start,setStart]=useState((asset.start_ms || 0)/1000);
   const [role,setRole]=useState("illustration");
   const [verified,verify]=useState(false);
   const video=useRef<HTMLVideoElement>(null);
@@ -86,6 +136,8 @@ function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget
         <small>{t("End")} {t(end.toFixed(3)+"s")} · {t("Original speed · narration only")}</small>
         {!validRange && <small className="desk-error">{seconds ? t("Choose an earlier start or a longer clip.") : t("Generate the narration first.")}</small>}
       </div>}
+      {isVideo && usable && seconds>0 && <ShotSuggestions key={project.detail.revision} asset={asset}
+        detail={project.detail} segment={segment} run={run} seek={seek}/>}
       {!asset.card && <select aria-label={t("Presentation")} value={role} onChange={e=>{setRole(e.target.value); verify(false);}}>
         <option value="illustration">{t("Illustration · labeled")}</option>
         <option value="generated">{t("AI illustration · labeled")}</option>
@@ -104,7 +156,7 @@ function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget
           project.update(updated);
         })}><Lock size={14}/>{segment.binding ? t("Replace and lock") : t("Apply and lock")}</button>
     </>}
-    <Review asset={asset} save={draft=>run(async()=>replace(await api<Asset>("/discovery/review",draft)))}/>
+    <Review asset={asset} save={draft=>run(async()=>replace({...await api<Asset>("/discovery/review",draft),start_ms:Math.round(start*1000)}))}/>
   </div>;
 }
 
@@ -162,7 +214,7 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
     [a.name,a.captured,a.author,a.tags].join(" ").toLowerCase().includes(filter.toLowerCase()));
   const active=list.find(a=>a.id===selected)||list[0];
   const segment=project?.segment;
-  const tabs=["local","online","card",...(prefix?["ledger"]:[])];
+  const tabs=["local","online","card","youtube",...(prefix?["ledger"]:[])];
   const stateLabel=(status:string)=>({approved:t("Cleared for use"),unknown:t("Pending review"),blocked:t("Do not use"),research_only:t("Research only")}[status]);
   return <section className="desk-surface" role="dialog" aria-modal="true" aria-label={t("Media library")}>
     <header className="desk-head"><Film size={22}/><h2>{t("Media library")}</h2>
@@ -179,7 +231,7 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
     <fieldset className="desk-grid" disabled={busy}>
       <aside className="desk-sidebar">
         {tabs.map((key,i)=><button key={key} aria-pressed={tab===key} onClick={()=>switchTo(key)}>
-          {[ t("Local library"), t("Online media"), t("Source card"), t("Export credits") ][i]}
+          {[ t("Local library"), t("Online media"), t("Source card"), t("YouTube"), t("Export credits") ][i]}
           {key==="online" && (loading ? " …" : " "+remote.length)}
         </button>)}
         {project && <><h4>{t("Project coverage")}</h4>
@@ -220,6 +272,12 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
           <div className="desk-empty"><Film size={34}/><h2>{t("Build your media collection")}</h2>
             <p>{t("Review the source and permissions before adding media to a segment.")}</p></div>}</div>
       </>}
+      {tab==="youtube" && <YouTubePane prefix={prefix} brief={brief} segment={segment}
+        importVideo={(file,id,start)=>run(async()=>{
+          const params=new URLSearchParams({name:file.name,youtube:id,start_ms:String(start)});
+          const item=await api<Asset>("/discovery/import?"+params,file);
+          replace(item);
+        })}/>}
       {tab==="online" && <div className="desk-wide desk-list">
         <h2>{t("Search Wikimedia Commons")}</h2>
         <form className="desk-row" onSubmit={e=>{e.preventDefault();run(async()=>setRemote(await api<Found[]>("/discovery/search",{kind,query})));}}>

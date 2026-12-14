@@ -72,6 +72,16 @@
 .desk-review,.brief-panel {border:1px solid var(--line-3); border-radius:var(--radius); background:var(--bg-1);padding:13px; font-size:13px}
 .desk-review summary,.brief-panel summary {font-weight:600}
 .desk-review[open] summary,.brief-panel[open] summary {margin-bottom:15px}
+.yt-search {padding:10px 10px 17px;border-bottom:1px solid var(--line-2)}
+.yt-search h3,.yt-clip h3 {margin-top:0}
+.yt-search h3,.yt-results .yt-match {color:var(--accent-hi)}
+.yt-search summary {color:var(--text-2);cursor:pointer}
+.yt-search details[open] summary {margin-bottom:10px}
+.yt-results .desk-tile>img {aspect-ratio:16/9;grid-row:1/5;align-self:center}
+.yt-player {border:0;width:100%;aspect-ratio:16/9;min-height:200px;background:var(--bg-media)}
+.yt-clip p,.yt-clip h3 {overflow-wrap:anywhere}
+.yt-clip + .desk-review,.yt-search + .desk-error {margin-top:10px}
+.desk-review>.desk-list+.button {margin-top:14px}
 .brief-panel {max-height:320px;overflow:auto;margin-bottom:8px;flex:none}
 .brief-panel .desk-list {margin-top:12px}
 .brief-panel .desk-row {margin:10px 0}
