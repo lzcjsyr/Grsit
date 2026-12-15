@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Plus, X } from "lucide-react";
+import { Film, Loader2, Newspaper, Plus, X } from "lucide-react";
+import TopicCenter from "./components/TopicCenter";
+import MediaDesk from "./components/MediaDesk";
+import { api } from "./api";
 import { useI18n } from "./i18n";
 import { isTauri } from "@tauri-apps/api/core";
 import ProjectWorkspace from "./ProjectWorkspace";
@@ -14,6 +17,13 @@ export default function App() {
   });
   const [status, setStatus] = useState<Record<string, WorkspaceStatus>>({});
   const [notice, setNotice] = useState("");
+  const [center, setCenter] = useState<"topics"|"media"|null>(null);
+  useEffect(() => {
+    const tick = () => { api("/discovery/heartbeat", {}).catch(() => {}); };
+    const initial = setTimeout(tick, 3000);
+    const interval = setInterval(tick, 60000);
+    return () => { clearTimeout(initial); clearInterval(interval); };
+  }, []);
   // The question asked before closing Grist (or one tab) with unsaved edits or running work.
   const [closing, setClosing] = useState<{ tab?: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -139,13 +149,17 @@ export default function App() {
 
   return <div className="project-workspaces">
     <div className="project-tab-strip">
+      <button className="desk-tab" aria-pressed={center==="topics"} onClick={()=>setCenter(center==="topics"?null:"topics")}>
+        <Newspaper size={15}/>{t("Topic center")}</button>
+      <button className="desk-tab" aria-pressed={center==="media"} onClick={()=>setCenter(center==="media"?null:"media")}>
+        <Film size={15}/>{t("All media")}</button>
       <div className="project-tabs" role="tablist" aria-label={t("Open projects")}>
         {workspace.tabs.map((tab, index) => {
           const selected = workspace.active === tab.key, state = status[tab.key];
           const title = state?.title || tab.title || t("New project");
           return <div className={`project-tab${selected ? " active" : ""}`} key={tab.key}>
             <button role="tab" id={`tab-${tab.key}`} aria-selected={selected} aria-controls={`workspace-${tab.key}`}
-              tabIndex={selected ? 0 : -1} title={title} onClick={() => update({ ...current.current, active: tab.key })}
+              tabIndex={selected ? 0 : -1} title={title} onClick={() => { setCenter(null); update({ ...current.current, active: tab.key }); }}
               onKeyDown={event => {
                 const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
                 const target = event.key === "Home" ? 0 : event.key === "End" ? workspace.tabs.length - 1
@@ -167,13 +181,21 @@ export default function App() {
       </div>
       <button className="icon-button new-project-tab" aria-label={t("New project tab")}
         title={t(workspace.tabs.length === MAX_PROJECT_TABS ? "Up to five projects can be open. Close a tab to open another." : "New project tab")}
-        disabled={workspace.tabs.length === MAX_PROJECT_TABS} onClick={() => addTab()}><Plus size={16} /></button>
+        disabled={workspace.tabs.length === MAX_PROJECT_TABS} onClick={() => { setCenter(null); addTab(); }}><Plus size={16} /></button>
       <span className="project-tab-count">{workspace.tabs.length} / {MAX_PROJECT_TABS}</span>
     </div>
+    {center==="topics" && <TopicCenter close={()=>setCenter(null)}
+      canCreate={workspace.tabs.length<MAX_PROJECT_TABS || workspace.tabs.some(x=>!x.projectId && !unsavedIn(x.key))}
+      onProject={id=>{
+        const empty=current.current.tabs.find(x=>!x.projectId && !unsavedIn(x.key));
+        openProject(empty?.key || current.current.active,id,"1");
+        setCenter(null);
+      }}/>}
+    {center==="media" && <MediaDesk close={()=>setCenter(null)}/>}
     {workspace.tabs.map(tab => <div className="project-workspace" role="tabpanel" id={`workspace-${tab.key}`}
-      aria-labelledby={`tab-${tab.key}`} hidden={workspace.active !== tab.key} key={tab.key}>
-      <ProjectWorkspace tab={tab} active={workspace.active === tab.key} onStatus={report} onSaver={registerSaver}
-        onOpenProject={openProject} onNewTab={addTab} mayRemove={mayRemove} onRemoved={removed} />
+      aria-labelledby={`tab-${tab.key}`} hidden={!!center || workspace.active !== tab.key} key={tab.key}>
+      <ProjectWorkspace tab={tab} active={!center && workspace.active === tab.key} onStatus={report} onSaver={registerSaver}
+        onOpenProject={openProject} onNewTab={addTab} onTopics={()=>setCenter("topics")} mayRemove={mayRemove} onRemoved={removed} />
     </div>)}
     {closing && (() => {
       const tabs = closing.tab ? workspace.tabs.filter(t => t.key === closing.tab) : workspace.tabs;

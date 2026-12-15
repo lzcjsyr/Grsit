@@ -239,7 +239,8 @@ class LibraryTests(unittest.TestCase):
         self.save("templates", "step1_agent.md", original.replace("<!-- section: main -->", "<!-- section: main -->\nCustom writing requirement"))
         launch = prepare(studio, project, {"step": "1"})
         text = Path(launch["context"]).read_text()
-        self.assertIn(str(self.engine / "skills/step1/test_writer/SKILL.md"), text)
+        # Library resolves its root, including Windows temporary paths in short-name form.
+        self.assertIn(str(self.engine.resolve() / "skills/step1/test_writer/SKILL.md"), text)
         self.assertIn("Custom writing requirement", text)
 
     def test_real_generation_steps_consume_saved_summary_image_and_cover_templates(self):

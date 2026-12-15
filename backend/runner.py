@@ -167,6 +167,12 @@ def run(request):
         if not master.is_file():
             raise ValueError("Assemble the video first. The 3:4 copy is made from the current landscape video.")
         print("Building the 3:4 copy from the landscape video…", flush=True)
+        if request.get("catalog_data"):
+            from media_catalog import deliver
+            def portrait(output, plan):
+                VideoComposer().export_three_by_four(str(output), read_script(project))
+                return {"success": True, "message": "3:4 copy rebuilt from the landscape video."}
+            return deliver(project, Path(request["catalog_data"]), merged, portrait, True)
         VideoComposer().export_three_by_four(str(master), read_script(project))
         return {"success": True, "message": "3:4 copy rebuilt from the landscape video."}
     if step == "5" and request.get("mode") == "preview":
@@ -218,6 +224,11 @@ def run(request):
         values.update(tts_server=config.SUPPORTED_TTS_SERVERS[0], voice=params.get("voice") or default_voice)
     if step in {"3", "5"}:
         values["mute_cut_min_silence_ms"] = params.get("mute_cut_min_silence_ms", 200)
+    if step == "5" and request.get("catalog_data"):
+        from media_catalog import deliver
+        def render(output, plan):
+            return call(fn, {**values, "assembly_output": str(output), "managed_media": plan})
+        return deliver(project, Path(request["catalog_data"]), merged, render)
     if step == "3" and (local := request.get("local_voice")):
         from local_voice import PROVIDER, synthesizer
         with synthesizer(Path(local["root"]), Path(local["reference"])) as synthesize:

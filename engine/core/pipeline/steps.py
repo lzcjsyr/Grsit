@@ -575,6 +575,8 @@ def run_step_5(
     mute_cut_min_silence_ms: int = 200,
     mute_cut_remain_ms: int = 100,
     opening_image_path: Optional[str] = None,
+    managed_media: Optional[Dict[str, Any]] = None,
+    assembly_output: Optional[str] = None,
 ) -> Dict[str, Any]:
     project_root = _get_project_root()
     paths = ProjectPaths(project_output_dir)
@@ -637,7 +639,8 @@ def run_step_5(
     final_video_path = composer.compose_video(
         image_paths,
         audio_paths,
-        paths.final_video(),
+        assembly_output or paths.final_video(),
+        managed_media=managed_media,
         script_data=script_data,
         enable_subtitles=enable_subtitles,
         bgm_audio_path=bgm_audio_path,

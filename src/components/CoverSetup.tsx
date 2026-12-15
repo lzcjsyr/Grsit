@@ -5,12 +5,13 @@ import { libraryChoices } from "../library";
 import type { LibraryCatalog, Settings } from "../types";
 
 /** The cover's creative choices, saved directly from its production page (or from auto production, without the heading). */
-export default function CoverSetup({ settings, library, disabled, onChange, onEditStyles, copy, agentMode, heading = true }: {
+export default function CoverSetup({ settings, library, disabled, onChange, onEditStyles, onEditCopy, copy, agentMode, heading = true }: {
   settings: Settings[string];
   library?: LibraryCatalog;
   disabled: boolean;
   onChange: (key: string, value: string | number | string[]) => Promise<boolean>;
   onEditStyles: () => void;
+  onEditCopy: () => void;
   copy: { title: string; subtitle: string };
   agentMode: string;
   heading?: boolean;
@@ -48,7 +49,10 @@ export default function CoverSetup({ settings, library, disabled, onChange, onEd
       </button>)}
     </div>
     <div className="cover-copy"><span>{t("Selected cover copy")}</span><strong>{copy.title || t("Choose a cover title in Writing.")}</strong>
-      {copy.subtitle && <p>{copy.subtitle}</p>}<small>{t("Edit the title and subtitle in Writing.")}</small></div>
+      {copy.subtitle && <p>{copy.subtitle}</p>}
+      <button type="button" className="link-button" disabled={disabled} onClick={onEditCopy}>
+        {t(copy.title ? "Edit cover text" : "Add a cover title")}
+      </button></div>
     {method === "agent" && <p className="small-muted">{agentMode}</p>}
     <div className="cover-setup-fields">
       <fieldset className="cover-size-list" disabled={disabled}>

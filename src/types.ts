@@ -11,6 +11,8 @@ export interface Project {
   problem?: string;
 }
 export interface Segment {
+  binding?: MediaBinding;
+  playback_seconds: number;
   index: number;
   content: string;
   length: number;
@@ -31,6 +33,7 @@ export interface Segment {
 }
 /** One still image or motion clip of a segment (or of the opening). */
 export interface Take {
+  library?: boolean;
   id: string;
   /** A background is the opening's visual; Assembly draws the opening quote over it. */
   kind: "still" | "motion" | "background";
@@ -70,6 +73,17 @@ export type MetadataField =
   | "cover_subtitles"
   | "golden_quotes";
 export type MetadataSelections = Record<MetadataField, number | null>;
+export interface Article {
+  id: string; title: string; summary: string; host: string; url: string; published: number | null; revision: string;
+}
+export interface Brief {
+  english?: string;
+  title: string; angle: string; audience: string; style: string; query: string; created: number; sources: Article[];
+}
+export interface MediaBinding {
+  card_source?: string; captured?: string; author?: string; license?: string;
+  asset_id: string; name: string; kind: string; role: string; url: string; in_ms: number; out_ms: number; credit: string;
+}
 export interface Detail {
   id: string;
   revision: string;
@@ -100,6 +114,9 @@ export interface Detail {
   cover_design?: { folder: string; entries: { html: string; width: number; height: number }[]; files: string[]; previews: string[]; complete: boolean; current: boolean } | null;
   exports: string[];
   state: {
+    brief?: Brief;
+    brief_review?: boolean;
+    media_issues?: {index: number; reason: string}[];
     selected_cover?: string;
     source: string;
     settings: Settings;

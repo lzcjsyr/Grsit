@@ -14,6 +14,7 @@ import { SavedVoiceSelect } from "./VoiceSource";
 import VisualImageControls from "./VisualImageControls";
 import AssemblySetup from "./AssemblySetup";
 import CoverSetup from "./CoverSetup";
+import { coverText } from "../workflow";
 import { styleLabels } from "./AssemblyEditing";
 
 type Save = (section: string, patch: Record<string, unknown>) => Promise<boolean>;
@@ -62,7 +63,7 @@ function StepCard({ number, name, icon: Icon, state, plan, note, error, summary,
 }) {
   const uid = useId();
   const { t } = useI18n();
-  const [collapsed, toggle] = useCollapsed(`auto-step-${number}`);
+  const [collapsed, toggle] = useCollapsed(`auto-step-${number}`, true);
   const badge = state === "running" ? <Loader2 size={13} className="spin" /> : state === "done" ? <Check size={13} />
     : state === "failed" ? <X size={13} /> : state === "skipped" ? <Minus size={13} /> : number;
   return <section className={`auto-step ${state}`} aria-labelledby={`${uid}-name`}>
@@ -92,9 +93,11 @@ function StepCard({ number, name, icon: Icon, state, plan, note, error, summary,
  * Auto production: every choice Segments through Covers need, on one page, then one run that makes
  * them in order in the background. Choices save at once, exactly as on each step's own page.
  */
-export default function AutoProduction({ detail, bootstrap, settings, run, jobs, locked, lockReason, gaps, onSettings,
+export default function AutoProduction({ detail, bootstrap, settings, run, jobs, locked, lockReason, gaps, onSettings, keysChecked, onEditCopy,
   onOpenStep, onLibrary, onSettingsModal, onAddMusic, onToggleOpening, onStart, onStop, musicUrl, onError }: {
   detail: Detail;
+  keysChecked: boolean;
+  onEditCopy: () => void;
   bootstrap: Bootstrap | null;
   /** The project's effective settings: defaults, then its saved choices. */
   settings: Settings;
@@ -130,6 +133,7 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
   // What a run would do follows every saved choice and output, so it is asked again when they change.
   useEffect(() => {
     if (running) return;
+    setPlan(null);
     let cancelled = false;
     const timer = setTimeout(() => {
       api<AutoPlan>(projectRoute(detail.id) + "/autorun-plan", options)
@@ -179,7 +183,10 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
   const assemblyAgent = value("step5", "assembly_method") === "agent";
   const coverAgent = value("step6", "cover_method") === "agent";
   const agentSteps = [motionCount ? t("Motion clips") + " · " + agentNames[selectedAgent(settings, "4")] : "", assemblyAgent ? t("Assembly") + " · " + agentNames[selectedAgent(settings, "5")] : "", coverAgent && options.covers ? t("Covers") + " · " + agentNames[selectedAgent(settings, "6")] : ""].filter(Boolean);
-  const startProblem = locked ? lockReason : plan?.blocked || (missing.length ? "Add the missing API keys first." : nothingToDo ? "Everything is up to date. Choose Everything again to remake it." : "");
+  const manuscriptReady = detail.ready["1"] && !!String(detail.raw.content || "").trim() && !detail.state.stale["1"];
+  const startProblem = locked ? lockReason : plan?.blocked || (!manuscriptReady
+    ? "Write and save the manuscript before automatic production."
+    : missing.length ? "Add the missing API keys first." : nothingToDo ? "Everything is up to date. Choose Everything again to remake it." : "");
   const summaryText = String(detail.summary.summary || "").trim();
 
   const localVoice = settings.step3?.tts_provider === "voxcpm2";
@@ -191,7 +198,7 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
 
   return <div className="auto-production">
     <div className="auto-steps">
-      <p className="auto-intro">{t("Set up how each remaining step works, then start. Grist makes them one after another in the background with these choices; they save at once and are the same ones each step's page uses.")}</p>
+      <p className="auto-intro">{t("Check the plan, then start. Expand a step to adjust its settings. Changes are saved automatically.")}</p>
 
       <StepCard number="2" name="Segments" icon={ListVideo} state={stateOf("2")} plan={textOf("2")} error={failure("2")} note={noteOf("2")}
         summary={t(splitNames[value("step2", "split_mode", "manual")] || "One segment per line")} onOpen={() => onOpenStep("2")}>
@@ -278,7 +285,7 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
           <span aria-hidden="true" />
         </label>}>
         <CoverSetup heading={false} settings={settings.step6 || {}} library={bootstrap?.library} disabled={locked}
-          copy={{ title: String(detail.raw.cover_titles?.[0] || detail.raw.video_titles?.[0] || ""), subtitle: String(detail.raw.cover_subtitles?.[0] || "") }}
+          copy={coverText(detail)} onEditCopy={onEditCopy}
           agentMode={agentNames[selectedAgent(settings, "6")]}
           onChange={(key, v) => onSettings("step6", { [key]: v })} onEditStyles={() => onLibrary("cover_styles")} />
         {!coverAgent && <div className="form-grid">
@@ -343,7 +350,12 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
         <section className="auto-checks" aria-label={t("Before you start")}>
           <h3>{t("Before you start")}</h3>
           <ul>
-            <li className="ok"><Check size={13} /><span>{t("Manuscript · {count} characters", { count: String(detail.raw.content || "").length.toLocaleString(locale) })}</span></li>
+            <li className={manuscriptReady ? "ok" : "problem"}>
+              {manuscriptReady ? <Check size={13} /> : <CircleAlert size={13} />}
+              <span>{manuscriptReady ? t("Manuscript · {count} characters", { count: String(detail.raw.content).length.toLocaleString(locale) })
+                : t(detail.ready["1"] ? "Review the manuscript" : "No saved manuscript")}</span>
+              {!manuscriptReady && <button className="button small" onClick={() => onOpenStep("1")}>{t("Go to writing")}</button>}
+            </li>
             <li className={opening && !quote ? "problem" : "ok"}>
               {opening && !quote ? <CircleAlert size={13} /> : <Check size={13} />}
               <span>{opening ? (quote ? t("Opening quote: {quote}", { quote }) : t("The opening is on, but no quote is chosen.")) : t("No opening: the video starts with the manuscript.")}</span>
@@ -352,11 +364,21 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
                 <span aria-hidden="true" />
               </label>
             </li>
-            <li className={missing.length ? "problem" : "ok"}>
+            {plan && manuscriptReady && (!keysChecked && !missing.length ?
+              <li className="info"><KeyRound size={13}/><span>{t("Keys have not been checked.")}</span></li>
+              : <li className={missing.length ? "problem" : "ok"}>
               {missing.length ? <KeyRound size={13} /> : <Check size={13} />}
               <span>{missing.length ? t("Missing API keys: {keys}", { keys: [...new Set(missing.map((n) => n.key ? t(providerName(n.key)) : t(n.use)))].join(", ") }) : t("Every API key this run needs is saved.")}</span>
               {missing.length > 0 && <button type="button" className="button small" onClick={() => onSettingsModal("keys")}>{t("Add keys")}</button>}
-            </li>
+            </li>)}
+            {options.covers && manuscriptReady && planned("6")?.run && !coverText(detail).title &&
+              <li className="problem"><CircleAlert size={13}/><span>{t("No title selected. Add one or skip covers.")}</span>
+                <button type="button" className="button small" onClick={onEditCopy}>{t("Add a cover title")}</button>
+              </li>}
+            {detail.state.media_issues?.length ? <li className="problem"><CircleAlert size={13}/>
+              <span>{t("Review library media before assembly.")}</span>
+              <button className="button small" onClick={()=>onOpenStep("4")}>{t("Visuals")}</button>
+            </li> : null}
             {agentSteps.length > 0 && <li className="info"><TerminalSquare size={13} />
               <span>{agentSteps.join(" / ")}</span></li>}
           </ul>
@@ -372,8 +394,12 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
           <span>{run.ended ? t("{time} · {minutes} min", { time: new Date(run.ended * 1000).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }), minutes: minutes(run.ended - run.started) }) : ""}</span>
           {run.status !== "succeeded" && (() => {
             const stopped = run.steps.find((s) => ["failed", "stopped"].includes(s.status));
-            return stopped ? <p>{t("At {step}", { step: t(steps.find((x) => x.id === stopped.step)!.name) })}{stopped.message ? ` · ${t(stopped.message)}` : ""}</p> : null;
+            return stopped ? <p>{t("At {step}", { step: t(steps.find((x) => x.id === stopped.step)?.name || stopped.step) })}{stopped.message ? ` · ${t(stopped.message)}` : ""}
+              <button type="button" className="link-button" onClick={()=>onOpenStep(stopped.step)}>{t("Review step")}</button>
+            </p> : null;
           })()}
+          {run.status === "succeeded" && detail.exports.length>0 &&
+            <button type="button" className="button small" onClick={()=>onOpenStep("5")}>{t("Review video")}</button>}
         </div>}
       </>}
     </aside>

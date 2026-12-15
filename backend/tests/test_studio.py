@@ -830,6 +830,30 @@ class ProjectTests(unittest.TestCase):
         finally:server.shutdown();server.server_close()
         state=self.studio.state(self.p)
         self.assertEqual(state['stale'],{});self.assertNotIn('summary_stale',state)
+    def test_keep_only_existing_recordings(self):
+        (self.p / "voice/voice_2.wav").unlink()
+        self.studio.detail(self.p.name)
+        state = self.studio.state(self.p)
+        state["stale"] = {"3": {"reason": "Edit", "segments": [1, 2]}}
+        self.studio.persist(self.p, state)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.studio = self.studio
+        server.token = "test-token"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            from urllib.parse import quote
+            for expected in (200, 409):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+                conn.request("POST", "/api/projects/"+quote(self.p.name)+"/keep-current",
+                             body=json.dumps({"step": "3"}), headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, expected, response.read())
+                conn.close()
+                self.assertEqual(self.studio.state(self.p)["stale"]["3"]["segments"], [2])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_media_auth_and_byte_ranges(self):
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.studio=self.studio;server.token='test-token'
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -901,7 +925,7 @@ class ProjectTests(unittest.TestCase):
     def test_saved_keys_override_environment_without_entering_project_data(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'test-environment-fallback'}), patch('server.subprocess.Popen') as spawn, patch('server.threading.Thread'):
-            self.studio.set_credentials({'DEEPSEEK_API_KEY': 'test-saved-secret'})
+            self.studio.set_credentials({'DEEPSEEK_API_KEY': 'test-saved-secret', 'YOUTUBE_API_KEY': 'discovery-only'})
             result = self.studio.run_job(self.p.name, {'step': '3', 'indices': [1]})
             first_environment = spawn.call_args.kwargs['env']
             self.assertEqual(first_environment['DEEPSEEK_API_KEY'], 'test-environment-fallback')

@@ -4,7 +4,7 @@
   "build": { "beforeDevCommand": "npm run web", "devUrl": "http://127.0.0.1:1420", "beforeBuildCommand": "npm run build && npm run stage", "frontendDist": "../dist" },
   "app": {
     "windows": [{"label":"main","title":"Grist","width":1480,"height":960,"minWidth":1000,"minHeight":720,"backgroundColor":"#111315"}],
-    "security": { "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data:; media-src 'self' http://127.0.0.1:* blob:; connect-src ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; frame-src 'none'" }
+    "security": { "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data: https://i.ytimg.com; media-src 'self' http://127.0.0.1:* blob:; connect-src ipc: http://ipc.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; frame-src https://www.youtube-nocookie.com" }
   },
   "bundle": { "active": true, "targets": "all", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"], "resources": { "../build/backend/": "backend/", "../build/engine/": "engine/", "../build/runtime/": "runtime/" }, "macOS": {"minimumSystemVersion":"11.0", "files": {"Resources/zh-Hans.lproj/InfoPlist.strings": "locales/zh-Hans.lproj/InfoPlist.strings"}} }
 }

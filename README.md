@@ -8,6 +8,8 @@ A standalone desktop app (Tauri 2) that turns books and manuscripts into narrate
 
 ## Features
 
+- **Topic center and media library** help you follow RSS and Atom feeds, turn a story into a writing brief and lock a reviewed photo, video clip or source card to a segment. Standard assembly exports a source list with the video. [Workflow guide in Chinese](docs/TOPIC_CENTER_SMART_MEDIA.md)
+- **YouTube search and preview** can find videos when you create a project. Save a time mark, then import an authorized local original for editing. Optional shot suggestions use sampled frames with your permission.
 - **Six steps:** Writing → Segments → Voice → Visuals → Assembly → Covers.
 - **Auto production:** once the manuscript is written, set up Segments through Covers on one page and Grist makes the whole video in the background, step after step. It makes only what is missing or outdated (or everything again, on request), stops at the first failure with the reason on that step, and runs Agent steps (motion clips, Agent editing, HTML covers) without a terminal.
 - **Project tabs:** open up to five projects at once. Each tab keeps its drafts, selected step and terminal session; different projects can generate concurrently. Tabs show unsaved edits and running work, and reopen after a restart. Closing a tab keeps its project files and background jobs.
@@ -116,6 +118,8 @@ See [GUI_DESIGN_REVIEW.md](GUI_DESIGN_REVIEW.md) and [IMPLEMENTATION_REVIEW.md](
 
 ## 功能
 
+- **[选题中心与智能素材库](docs/TOPIC_CENTER_SMART_MEDIA.md)** 从订阅报道创建带出处的选题简报，按旁白为各段选用图片、原速视频或新闻资料卡。标准合成同时生成出处清单。
+- **[YouTube 搜索与预览](docs/TOPIC_CENTER_SMART_MEDIA.md#youtube)** 建项自动查找相关视频，按分段标记时码。导入授权原片后，可以手动选取片段，也可选择使用抽样帧推荐镜头。
 - **六个步骤：** 写作 → 分段 → 配音 → 画面 → 合成 → 封面。
 - **自动制作：** 写好文稿后，在一页里设置从分段到封面的所有步骤，万物成片会在后台依次制作整部视频。默认只制作缺失和需更新的内容（也可全部重新制作），遇到第一个失败即停止并在该步骤显示原因；需要 Agent 的步骤（动画片段、Agent 剪辑、HTML 封面）无需终端即可完成。
 - **项目标签页：** 最多同时打开五个项目，各自保留草稿、当前步骤和终端会话，不同项目可以同时生成。标签页显示未保存修改和运行状态，并在重启后恢复；关闭标签页不会删除项目文件或停止后台生成任务。
