@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bookmark, Check, ExternalLink, Import, Play, Search, Youtube } from "lucide-react";
 import { api } from "../api";
+import ApiKeysPanel from "./ApiKeysPanel";
 import { useI18n } from "../i18n";
 import type { Brief, Segment } from "../types";
 import { matchLabels, parseYouTubeLink, searchIdeas } from "../youtube";
@@ -184,6 +185,12 @@ export default function YouTubePane({prefix, segment, brief, importVideo}:Props)
   </div>;
   return <>
     <div className="desk-results yt-results">
+      {!status.configured && <details className="desk-review">
+        <summary>{t("Set up a search key")}</summary>
+        <ApiKeysPanel onlyGroup="media" onStatus={keys=>{
+          if (keys.saved?.YOUTUBE_API_KEY) api<Status>("/discovery/youtube").then(setStatus).catch(e=>setError(message(e)));
+        }}/>
+      </details>}
       <form className="desk-list yt-search" onSubmit={e=>{e.preventDefault();void search();}}>
         <div className="desk-row"><Youtube size={22}/><h3>{t("YouTube")}</h3>
           <small>{t("Searches left today on this computer")} · {status.remaining}</small></div>

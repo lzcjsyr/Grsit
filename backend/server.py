@@ -1073,7 +1073,10 @@ class Studio:
             state["assets"] = assets
             opening_audio = self.asset(p, "voice", "opening", [".wav"])
             covers = [f.relative_to(p).as_posix() for f in sorted(p.glob("cover_*")) if f.suffix.lower() in MEDIA and f.is_file()]
-            ready = {"1": bool(raw.get("content")), "2": bool(segments), "3": bool(segments) and all(s["audio"] for s in segments), "4": bool(segments) and all(s["visual"] for s in segments), "5": (p / "final_video.mp4").is_file(), "6": bool(covers)}
+            ready = {"1": bool(str(raw.get("content") or "").strip()), "2": bool(segments),
+                     "3": bool(segments) and all(s["audio"] for s in segments),
+                     "4": bool(segments) and all(s["visual"] for s in segments),
+                     "5": (p / "final_video.mp4").is_file(), "6": bool(covers)}
             if self.opening_on(state):
                 ready["3"] = ready["3"] and bool(opening_audio)
                 ready["4"] = ready["4"] and bool(parts[0]["visual"])
@@ -2230,6 +2233,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(studio.news.youtube.project_results(newsroom.source.key(str(studio.project(pid)))))
                 if method == "GET" and op == "materials":
                     return self.json(studio.news.materials(pid, int(query.get("index", [0])[0])))
+                if method == "GET" and op == "search-progress":
+                    return self.json(studio.news.search_progress(pid))
                 if method == "POST" and op == "brief":
                     return self.json(studio.news.brief(pid, body))
                 if method == "GET" and op == "sources":
@@ -2424,10 +2429,28 @@ class Handler(BaseHTTPRequestHandler):
                             step = str(body.get("step"))
                             if studio.busy(project_id, step):
                                 raise Conflict("Wait for the running job to finish first.")
-                            state = studio.state(p)
                             if step not in STAGES:
                                 raise ValueError("Unknown step.")
-                            state["stale"].pop(step, None)
+                            detail = studio.detail(project_id)
+                            state = studio.state(p)
+                            if step in ("3", "4"):
+                                field = "audio" if step == "3" else "visual"
+                                available = {s["index"] for s in detail["segments"] if s[field]}
+                                if studio.opening_on(state) and detail["opening"][field]:
+                                    available.add(0)
+                                stale = state["stale"].get(step, {})
+                                pending = set(stale.get("segments", []))
+                                if not available or (pending and not pending.intersection(available)):
+                                    raise Conflict("There are no existing outputs to keep.")
+                                # Retain missing segments so a partial rebuild can still find them.
+                                if pending - available:
+                                    stale["segments"] = sorted(pending - available)
+                                else:
+                                    state["stale"].pop(step, None)
+                            elif detail["ready"][step]:
+                                state["stale"].pop(step, None)
+                            else:
+                                raise Conflict("There are no existing outputs to keep.")
                             if step == "4" and body.get("summary"):
                                 state.pop("summary_stale", None)
                             if step == "5" and body.get("three_by_four"):

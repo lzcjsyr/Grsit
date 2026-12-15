@@ -4,6 +4,8 @@ import { api, catalogMedia, catalogPoster, projectRoute } from "../api";
 import { useI18n } from "../i18n";
 import type { Detail, MediaBinding, Segment } from "../types";
 import YouTubePane from "./YouTubePane";
+import { nextUnbound } from "../workflow";
+import { useSearchProgress } from "./TopicMedia";
 
 interface Found {
   id:string; name:string; url:string; kind:"image"|"video"; author:string; license:string; license_url:string;
@@ -16,7 +18,7 @@ interface Asset extends Found {
 }
 type Results={assets:Asset[];online:{items:Found[];errors:string[];query:string};running:boolean};
 type Run=(task:()=>Promise<void>)=>void;
-type ProjectTarget={detail:Detail; segment?:Segment; update:(detail:Detail)=>void};
+type ProjectTarget={detail:Detail; segment?:Segment; update:(detail:Detail,index:number,stay?:boolean)=>void};
 
 function expired(asset:Asset) {
   return Boolean(asset.expires && Date.parse(asset.expires+"T23:59:59.999") < Date.now());
@@ -98,7 +100,7 @@ function ShotSuggestions({asset, detail, segment, run, seek}:{
   </details>;
 }
 
-function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget;run:Run;replace:(a:Asset)=>void}){
+function Inspect({asset,project,run,replace,advance}:{asset:Asset;project?:ProjectTarget;run:Run;replace:(a:Asset)=>void;advance:(index:number)=>void}){
   const {t}=useI18n();
   const [start,setStart]=useState((asset.start_ms || 0)/1000);
   const [role,setRole]=useState("illustration");
@@ -117,6 +119,20 @@ function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget
     setStart(value);
     if(video.current && Number.isFinite(value)) video.current.currentTime=Math.max(0,value);
   };
+  const next = project && segment && nextUnbound(project.detail,segment.index);
+  const blocked = !usable || !validRange || (role==="event" && !verified) || missingDate;
+  function apply(continueEditing: boolean) {
+    if (!project || !segment || blocked) return;
+    run(async()=>{
+      const updated = await api<Detail>(projectRoute(project.detail.id)+"/apply-media",{
+        index:segment.index,revision:project.detail.revision,asset:asset.id,grant:asset.revision,
+        in_ms:Math.round(start*1000),role,verified,
+      });
+      const following = continueEditing && nextUnbound(updated, segment.index);
+      project.update(updated,segment.index,!!following);
+      if(following) advance(following.index);
+    });
+  }
   return <div className="desk-list">
     {isVideo ? <video controls ref={video} src={catalogMedia(asset.id)} preload="metadata" onTimeUpdate={e=>{
       if(clip.current && e.currentTarget.currentTime>=end){e.currentTarget.pause();clip.current=false;}
@@ -147,20 +163,17 @@ function Inspect({asset,project,run,replace}:{asset:Asset;project?:ProjectTarget
       {role==="event" && <label className="desk-check"><input type="checkbox" checked={verified} onChange={e=>verify(e.target.checked)}/>
         {t("I verified this event, location and date.")}</label>}
       {missingDate && <small className="desk-error">{t("Add the filming date and place below.")}</small>}
-      <button className="button primary" disabled={!usable || !validRange || (role==="event" && !verified) || missingDate}
-        onClick={()=>run(async()=>{
-          const updated=await api<Detail>(projectRoute(project.detail.id)+"/apply-media",{
-            index:segment.index,revision:project.detail.revision,asset:asset.id,grant:asset.revision,
-            in_ms:Math.round(start*1000),role,verified,
-          });
-          project.update(updated);
-        })}><Lock size={14}/>{segment.binding ? t("Replace and lock") : t("Apply and lock")}</button>
+      <button className="button primary" disabled={blocked} onClick={()=>apply(false)}>
+        <Lock size={14}/>{segment.binding ? t("Replace and lock") : t("Apply and lock")}</button>
+      {next && <button className="button apply-next" disabled={blocked} onClick={()=>apply(true)}>
+        {t(segment.binding ? "Replace and go to segment {index}" : "Lock and go to segment {index}",{index:next.index})}
+      </button>}
     </>}
     <Review asset={asset} save={draft=>run(async()=>replace({...await api<Asset>("/discovery/review",draft),start_ms:Math.round(start*1000)}))}/>
   </div>;
 }
 
-export default function MediaDesk({close,project:target}:{close:()=>void;project?:ProjectTarget}){
+export default function MediaDesk({close,project:target,initialTab="local"}:{close:()=>void;project?:ProjectTarget;initialTab?:"local"|"ledger"|"youtube"|"online"}){
   const {t}=useI18n();
   const [section,chooseSection]=useState(target?.segment?.index);
   const project=target && {...target,segment:target.detail.segments.find(s=>s.index===section)};
@@ -169,7 +182,9 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [filter,filterBy]=useState("");
-  const [tab,switchTo]=useState("local");
+  const [tab,switchTo]=useState<string>(initialTab);
+  const [confirmation,setConfirmation]=useState("");
+  const [onlineSearched,setOnlineSearched]=useState(false);
   const [remote,setRemote]=useState<Found[]>([]);
   const [loading,setLoading]=useState(false);
   const [kind,setKind]=useState("image");
@@ -182,6 +197,8 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
   const [url,setUrl]=useState("");
   const index=project?.segment?.index;
   const prefix=project && projectRoute(project.detail.id);
+  const yt = useSearchProgress(brief && tab !== "youtube" ? project?.detail.id : undefined)?.youtube;
+  const ytCount = yt==="searching" ? "…" : yt==="failed" ? "!" : String(yt ?? "");
   const upload=useRef<HTMLInputElement>(null);
   useEffect(()=>{
     let mounted=true, timer:ReturnType<typeof setTimeout>;
@@ -189,6 +206,7 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
       if(prefix){
         const got=await api<Results>(prefix+"/materials?index="+(index||0));
         if(!mounted)return;
+        setOnlineSearched(!!got.online.query);
         setAssets(got.assets); setRemote(got.online.items);setLoading(got.running);
         if(got.online.errors.length && !got.running)setError(t("Some media sources could not be reached."));
         if(got.running)timer=setTimeout(()=>refresh().catch(e=>setError(String(e))),2200);
@@ -216,8 +234,10 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
   const segment=project?.segment;
   const tabs=["local","online","card","youtube",...(prefix?["ledger"]:[])];
   const stateLabel=(status:string)=>({approved:t("Cleared for use"),unknown:t("Pending review"),blocked:t("Do not use"),research_only:t("Research only")}[status]);
-  return <section className="desk-surface" role="dialog" aria-modal="true" aria-label={t("Media library")}>
-    <header className="desk-head"><Film size={22}/><h2>{t("Media library")}</h2>
+  const usableCount = assets.filter(a=>a.usable && !expired(a)).length;
+  const title = project ? t("Project media") : t("All media");
+  return <section className="desk-surface" role="dialog" aria-modal="true" aria-label={title}>
+    <header className="desk-head"><Film size={22}/><h2>{title}</h2>
       <small>{segment ? t("Segment {index}",{index:segment.index})+" · "+segment.playback_seconds.toFixed(2)+"s" : project?.detail.id}</small>
       <input hidden type="file" ref={upload} accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm" onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";
@@ -227,19 +247,22 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
       <button className="button" disabled={busy} onClick={close} aria-label={t("Return to projects")}><X size={16}/></button>
     </header>
     {busy && <small className="desk-note" role="status">{t("Processing…")}</small>}
+    {confirmation && <small className="desk-note" role="status">{confirmation}</small>}
     {error && <p role="alert" className="desk-error">{error}</p>}
     <fieldset className="desk-grid" disabled={busy}>
       <aside className="desk-sidebar">
         {tabs.map((key,i)=><button key={key} aria-pressed={tab===key} onClick={()=>switchTo(key)}>
           {[ t("Local library"), t("Online media"), t("Source card"), t("YouTube"), t("Export credits") ][i]}
-          {key==="online" && (loading ? " …" : " "+remote.length)}
+          {key==="online" && (loading ? " …" : onlineSearched || remote.length ? " "+remote.length : "")}
+          {key==="youtube" && ytCount && " "+ytCount}
         </button>)}
         {project && <><h4>{t("Project coverage")}</h4>
           <small>{project.detail.segments.filter(s=>s.binding && !project.detail.state.media_issues?.some(x=>x.index===s.index)).length}
             {" / "}{project.detail.segments.length} {t("library visuals")}</small></>}
+        {segment && <small>{t("{count} usable for this segment",{count:usableCount})}</small>}
         {project && !!project.detail.segments.length && <label>
           {t("Apply to segment")}
-          <select value={section||""} onChange={e=>{chooseSection(+e.target.value || undefined);setSelected("");}}>
+          <select value={section||""} onChange={e=>{chooseSection(+e.target.value || undefined);setSelected("");setConfirmation("");}}>
             <option value="">{t("Browse only")}</option>
             {project.detail.segments.map(s=><option key={s.index} value={s.index}>
               {s.index} · {s.content.slice(0,12)}
@@ -249,7 +272,7 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
         {segment && <><h4>{t("Narration")}</h4><p>{segment.content}</p>
           {segment.binding && <><strong><Lock size={13}/> {segment.binding.name}</strong>
             <button className="button" onClick={()=>run(async()=>project!.update(await api<Detail>(prefix+"/release-media",
-              {index,revision:project!.detail.revision})))}>{t("Release and restore")}</button></>}</>}
+              {index,revision:project!.detail.revision}),segment.index))}>{t("Release and restore")}</button></>}</>}
       </aside>
       {tab==="local" && <>
         <div className="desk-results">
@@ -268,7 +291,11 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
           </button>)}
           {!list.length && <p>{t("Import a photo or video, search online, or create a source card.")}</p>}
         </div>
-        <div className="desk-inspector">{active ? <Inspect key={active.id+active.revision+"-"+section} asset={active} project={project} run={run} replace={replace}/> :
+        <div className="desk-inspector">{active ? <Inspect key={active.id+active.revision+"-"+section} asset={active} project={project} run={run} replace={replace}
+          advance={next=>{
+            setConfirmation(t("Media locked to segment {index}",{index:section || 0}));
+            chooseSection(next);setSelected("");filterBy("");setScope("all");setAssets([]);
+          }}/> :
           <div className="desk-empty"><Film size={34}/><h2>{t("Build your media collection")}</h2>
             <p>{t("Review the source and permissions before adding media to a segment.")}</p></div>}</div>
       </>}
@@ -280,7 +307,9 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
         })}/>}
       {tab==="online" && <div className="desk-wide desk-list">
         <h2>{t("Search Wikimedia Commons")}</h2>
-        <form className="desk-row" onSubmit={e=>{e.preventDefault();run(async()=>setRemote(await api<Found[]>("/discovery/search",{kind,query})));}}>
+        <form className="desk-row" onSubmit={e=>{e.preventDefault();run(async()=>{
+          setRemote(await api<Found[]>("/discovery/search",{kind,query}));setOnlineSearched(true);
+        });}}>
           <input required value={query} maxLength={140} placeholder={t("Subject or location · try English as well")} onChange={e=>setQuery(e.target.value)}/>
           <select aria-label={t("Media type")} value={kind} onChange={e=>setKind(e.target.value)}>
             <option value="image">{t("Photos")}</option><option value="video">{t("Video footage")}</option>
@@ -288,7 +317,7 @@ export default function MediaDesk({close,project:target}:{close:()=>void;project
           <button className="button primary" disabled={loading}><Search size={14}/>{t("Find media")}</button>
         </form>
         <small>{t("Check the original file, filming date and licence before importing. Search results are not verified footage.")}</small>
-        {!remote.length && <p>{loading ? t("Processing…") : t("No candidates yet. Try a short search.")}</p>}
+        {!remote.length && !error && <p>{loading ? t("Processing…") : t(onlineSearched ? "No online results. Try different terms." : "No candidates yet. Try a short search.")}</p>}
         {remote.map(r=><article key={r.id} className="desk-source desk-tile">
           {r.thumb && <img alt="" loading="lazy" src={catalogPoster(r.id,true)} onError={e=>e.currentTarget.hidden=true}/>}
           <strong>{r.kind==="video" ? <Film size={15}/> : <Image size={15}/>} {r.name}</strong>

@@ -10,6 +10,8 @@ export async function connect() {
     hostPid = data.host_pid;
   }
 }
+export class ProjectConflict extends Error {}
+
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   if (path.endsWith("/agent") && hostPid && body && typeof body === "object" && !(body instanceof Blob))
     body = { ...body, host_pid: hostPid };
@@ -25,10 +27,10 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   const result = await response.json();
   if (response.status === 404 && path.startsWith("/discovery/"))
     throw new Error("Finish running jobs, then restart the Grist service to use the new features.");
-  if (!response.ok)
-    throw new Error(
-      result.error || "The project service could not complete this action.",
-    );
+  if (!response.ok) {
+    const message = result.error || "The project service could not complete this action.";
+    throw response.status === 409 ? new ProjectConflict(message) : new Error(message);
+  }
   return result;
 }
 export function projectRoute(id: string) {

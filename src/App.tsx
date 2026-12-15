@@ -152,7 +152,7 @@ export default function App() {
       <button className="desk-tab" aria-pressed={center==="topics"} onClick={()=>setCenter(center==="topics"?null:"topics")}>
         <Newspaper size={15}/>{t("Topic center")}</button>
       <button className="desk-tab" aria-pressed={center==="media"} onClick={()=>setCenter(center==="media"?null:"media")}>
-        <Film size={15}/>{t("Media library")}</button>
+        <Film size={15}/>{t("All media")}</button>
       <div className="project-tabs" role="tablist" aria-label={t("Open projects")}>
         {workspace.tabs.map((tab, index) => {
           const selected = workspace.active === tab.key, state = status[tab.key];
@@ -195,7 +195,7 @@ export default function App() {
     {workspace.tabs.map(tab => <div className="project-workspace" role="tabpanel" id={`workspace-${tab.key}`}
       aria-labelledby={`tab-${tab.key}`} hidden={!!center || workspace.active !== tab.key} key={tab.key}>
       <ProjectWorkspace tab={tab} active={!center && workspace.active === tab.key} onStatus={report} onSaver={registerSaver}
-        onOpenProject={openProject} onNewTab={addTab} mayRemove={mayRemove} onRemoved={removed} />
+        onOpenProject={openProject} onNewTab={addTab} onTopics={()=>setCenter("topics")} mayRemove={mayRemove} onRemoved={removed} />
     </div>)}
     {closing && (() => {
       const tabs = closing.tab ? workspace.tabs.filter(t => t.key === closing.tab) : workspace.tabs;

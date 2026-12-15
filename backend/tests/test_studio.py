@@ -830,6 +830,30 @@ class ProjectTests(unittest.TestCase):
         finally:server.shutdown();server.server_close()
         state=self.studio.state(self.p)
         self.assertEqual(state['stale'],{});self.assertNotIn('summary_stale',state)
+    def test_keep_only_existing_recordings(self):
+        (self.p / "voice/voice_2.wav").unlink()
+        self.studio.detail(self.p.name)
+        state = self.studio.state(self.p)
+        state["stale"] = {"3": {"reason": "Edit", "segments": [1, 2]}}
+        self.studio.persist(self.p, state)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.studio = self.studio
+        server.token = "test-token"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            from urllib.parse import quote
+            for expected in (200, 409):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+                conn.request("POST", "/api/projects/"+quote(self.p.name)+"/keep-current",
+                             body=json.dumps({"step": "3"}), headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, expected, response.read())
+                conn.close()
+                self.assertEqual(self.studio.state(self.p)["stale"]["3"]["segments"], [2])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_media_auth_and_byte_ranges(self):
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.studio=self.studio;server.token='test-token'
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()

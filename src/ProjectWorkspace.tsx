@@ -1,4 +1,9 @@
 import { useI18n } from "./i18n";
+import { canKeepOutputs, coverText, type StartMode } from "./workflow";
+import CreationStart from "./components/CreationStart";
+import Delivery from "./components/Delivery";
+import TopicMedia from "./components/TopicMedia";
+import ManuscriptConflict from "./components/ManuscriptConflict";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ProjectTab, WorkspaceStatus } from "./workspace-tabs";
 import {
@@ -40,6 +45,7 @@ import {
   connect,
   media,
   musicUrl,
+  ProjectConflict,
   projectRoute,
 } from "./api";
 import type {
@@ -142,12 +148,13 @@ const projectDestination = (location: string, name: string) => {
   return base + separator + (title || "Untitled");
 };
 
-export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpenProject, onNewTab, mayRemove, onRemoved }: {
+export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpenProject, onNewTab, onTopics, mayRemove, onRemoved }: {
   tab: ProjectTab;
   active: boolean;
   onStatus: (key: string, status: WorkspaceStatus) => void;
   onOpenProject: (from: string, id: string, stage?: "1") => void;
   onNewTab: (create?: boolean) => void;
+  onTopics: () => void;
   mayRemove: (ids: string[]) => string;
   onRemoved: (ids: string[]) => void;
   /** Registers this tab's "save every edit" action for closing questions; null when the tab goes away. */
@@ -170,11 +177,13 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
     [directionDirty, setDirectionDirty] = useState(false);
   // Visuals can hold an unsaved direction beside the narration draft.
   const unsaved = dirty || directionDirty;
+  const manuscriptConflict = dirty && draftKind === "raw" && !!detail && detail.hashes.raw !== draftHash;
   const [search, setSearch] = useState(""),
     [jobs, setJobs] = useState<Job[]>([]),
     [autoruns, setAutoruns] = useState<AutoRun[]>([]),
     [launch, setLaunch] = useState<Launch | null>(null),
-    [agentVisible, setAgentVisible] = useState(true),
+    [agentChoice, setAgentVisible] = useState<boolean | null>(null),
+    [compact, setCompact] = useState(() => window.matchMedia("(max-width: 1199px)").matches),
     [agentWidth, setAgentWidth] = useState(352),
     [version, setVersion] = useState(0);
   const [modal, setModal] = useState<
@@ -193,6 +202,9 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
     [toast, setToast] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
+    [startMode, setStartMode] = useState<StartMode>("direct"),
+    [newSource, setNewSource] = useState(""),
+    [initialText, setInitialText] = useState(""),
     [newName, setNewName] = useState(""),
     [newLocation, setNewLocation] = useState(""),
     [scope, setScope] = useState("selected"),
@@ -207,7 +219,12 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
     [layoutBusy, setLayoutBusy] = useState(false);
   const [libraryTarget, setLibraryTarget] = useState({ group: "writing_skills", id: "" });
   const [modalDirty, setModalDirty] = useState(false);
-  useEffect(() => { if (!modal) setModalDirty(false); }, [modal]);
+  useEffect(() => {
+    if (!modal) {
+      setModalDirty(false);
+      setInitialText("");
+    }
+  }, [modal]);
   const [writingDraft, setWritingDraft] = useState<{ project: string; options: WritingOptions } | null>(null);
   const initialized = useRef(false), initializing = useRef(false);
   const projectRef = useRef(""),
@@ -227,7 +244,25 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   const agentHandle = useRef<AgentHandle>(null);
   // Visuals: the list of a part's images and clips, and the motion clip open in its preview.
   const [picker, setPicker] = useState<PickerAnchor | null>(null);
-  const [mediaOpen, setMediaOpen] = useState(false);
+  const [mediaOpen, setMediaOpen] = useState<"local" | "ledger" | "online" | "youtube" | null>(null);
+  const [destination, setDestination] = useState<Stage | "auto" | null>(null);
+  const metadata = useRef<HTMLDetailsElement>(null);
+  const pastedDraft = useRef<{ project: string; text: string } | null>(null);
+  const focusDraft = useRef<"body" | "cover" | null>(null);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1199px)");
+    const update = () => setCompact(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (!active || !detail || step !== "1" || autoView || !focusDraft.current) return;
+    if (focusDraft.current === "cover" && metadata.current) {
+      metadata.current.open = true;
+      metadata.current.querySelector<HTMLElement>(".cover-fields")?.scrollIntoView({block:"center"});
+    } else shell.current?.querySelector<HTMLTextAreaElement>(".manuscript-editor")?.focus({preventScroll:true});
+    focusDraft.current = null;
+  }, [active, detail?.id, step, autoView]);
   const [clipView, setClipView] = useState<{ index: number; take: string } | null>(null);
   useEffect(() => {
     setPicker(null);
@@ -266,7 +301,8 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   const writing = writingDraft && writingDraft.project === detail?.id ? writingDraft.options : savedWriting;
   const writingPending = Boolean(writing && savedWriting && !sameWriting(writing, savedWriting));
   const projectTitle = detail?.raw.source_name || projects.find(p => p.id === detail?.id)?.source_name || "";
-  const hasDraft = unsaved || writingPending || modalDirty || (modal === "new" && Boolean(newName.trim()));
+  const pendingPaste = modal === "new" && !!initialText.trim();
+  const hasDraft = unsaved || writingPending || modalDirty || pendingPaste || (modal === "new" && Boolean(newName.trim()));
   const closeReason = hasDraft ? "Save your edits before closing this project tab."
     : activeAgent ? "Finish the Agent session before closing this project tab."
     : busy ? "Wait for the current action before closing this project tab." : "";
@@ -276,7 +312,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
     writingPending && "Writing setup",
     directionDirty && "Content summary",
   ].filter(Boolean).join("\n");
-  const manualItem = modalDirty ? (modal === "settings" ? "Settings" : "Skills & templates") : "";
+  const manualItem = pendingPaste ? "New production" : modalDirty ? (modal === "settings" ? "Settings" : "Skills & templates") : "";
   useEffect(() => {
     onStatus(tab.key, { projectId: detail?.id, title: projectTitle, dirty: hasDraft,
       running: Boolean(runningJobs.length || activeAgent || autoRunning), interactiveAgent: Boolean(activeAgent), closeReason, unsaved: unsavedItems, manual: manualItem });
@@ -308,6 +344,8 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   const kindFor = (s: Stage) => (s === "1" ? "raw" : "script");
   function initializeDraft(d: Detail, s: Stage) {
     const kind = kindFor(s);
+    const pasted = kind === "raw" && pastedDraft.current?.project === d.id ? pastedDraft.current.text : "";
+    if (pasted) pastedDraft.current = null;
     setDraftKind(kind);
     setDraft(
       clone(
@@ -319,16 +357,21 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               cover_subtitles: [],
               golden_quotes: [],
               ...d.raw,
+              ...(pasted ? {content:pasted} : {}),
             }
           : d[kind],
       ),
     );
     setDraftHash(d.hashes[kind]);
     setDraftSelections(primarySelections(d.raw));
-    setDirty(false);
+    setDirty(!!pasted);
   }
   async function load(id: string, s?: Stage) {
     const d = await api<Detail>(projectRoute(id));
+    if (!projectRef.current && !s && !d.segments.length) {
+      s = "1";
+      setStep(s);
+    }
     setDetail(d);
     setCoverIndex(Math.max(0, d.covers.indexOf(chosenCover(d))));
     if (revisionRef.current !== d.revision) {
@@ -446,25 +489,39 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
       setBusy(false);
     }
   }
-  function changeStage(s: Stage) {
-    if (unsaved || writingPending) {
-      if (writingPending) { notice("Save your writing setup before switching stages."); return; }
-      notice("Save your text changes before switching stages.");
-      return;
-    }
-    setStep(s);
-    setAutoView(false);
-    if (!["2", "3", "4", "5"].includes(s) && selected === 0) setSelected(1);
+  function goTo(target: Stage | "auto", project = detail) {
+    if (!project) return;
     setSearch("");
-    if (detail) initializeDraft(detail, s);
+    setAutoView(target === "auto");
+    if (target === "auto") return;
+    setStep(target);
+    if (!["2", "3", "4", "5"].includes(target) && selected === 0) setSelected(1);
+    initializeDraft(project, target);
   }
-  function openAuto() {
+  function navigate(target: Stage | "auto") {
+    if (!detail || busy) return;
+    if (target === "auto" ? autoView : !autoView && step === target) return;
     if (unsaved || writingPending) {
-      notice(writingPending ? "Save your writing setup before switching stages." : "Save your text changes before switching stages.");
+      setDestination(target);
       return;
     }
-    setAutoView(true);
-    setSearch("");
+    goTo(target);
+  }
+  const changeStage = (s: Stage) => navigate(s);
+  const openAuto = () => navigate("auto");
+
+  async function saveAndContinue(target: Stage | "auto") {
+    if (!detail || busy || activeAgent || jobLock) return;
+    setDestination(null);
+    if (!(await saveEverything())) return;
+    // Save may change both text hashes and downstream status. Never initialise
+    // the next editor from the snapshot that preceded the save.
+    await action(async () => {
+      const updated = await api<Detail>(projectRoute(detail.id));
+      if (projectRef.current !== updated.id) return;
+      setDetail(updated);
+      goTo(target, updated);
+    });
   }
   function changeSegment(n: number) {
     // Segments edits every row in place; other stages edit only the selected one.
@@ -504,15 +561,23 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
       })
       .map((s) => s.index);
   }
-  async function save() {
+  async function save(expected = draftHash) {
     if (!detail) return false;
     return action(async () => {
       const updated = await api<Detail>(projectRoute(detail.id) + "/save", {
         kind: draftKind,
         value: draft,
-        expected_hash: draftHash,
+        expected_hash: expected,
         selections: draftKind === "raw" ? draftSelections : undefined,
         segments: draftKind === "script" ? changedSegments() : undefined,
+      }).catch(async error => {
+        if (draftKind === "raw" && error instanceof ProjectConflict) {
+          const fresh = await api<Detail>(projectRoute(detail.id));
+          if (fresh.hashes.raw === expected) throw error;
+          if (projectRef.current === fresh.id) setDetail(fresh);
+          throw new Error(t("Compare the two versions before saving."));
+        }
+        throw error;
       });
       setDetail(updated);
       initializeDraft(updated, step);
@@ -521,9 +586,34 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
         : "Saved. Affected outputs are marked for generation.");
     });
   }
+  function resolveManuscript(choice: "draft" | "disk") {
+    if (!detail || !manuscriptConflict) return;
+    // Only accept the exact revision shown in the comparison, even after confirmation.
+    if (choice === "draft") {
+      void save(detail.hashes.raw);
+      return;
+    }
+    void action(async () => {
+      const fresh = await api<Detail>(projectRoute(detail.id));
+      if (projectRef.current !== fresh.id) return;
+      setDetail(fresh);
+      if (fresh.hashes.raw !== detail.hashes.raw) {
+        notice("Compare the two versions before saving.");
+        return;
+      }
+      initializeDraft(fresh, "1");
+      notice("Disk version loaded.");
+    });
+  }
   const directionHandle = useRef<DirectionHandle>(null);
   /** Save every edit in this tab, as a closing question's Save does. False when one could not be saved. */
   async function saveEverything() {
+    if (manuscriptConflict) {
+      shell.current?.querySelector(".manuscript-conflict")?.scrollIntoView({block:"nearest"});
+      notice("Compare the two versions before saving.");
+      return false;
+    }
+    if (pendingPaste) return false;
     if (modalDirty) {
       notice(modal === "settings" ? "Save or close Settings in this project, then close again." : "Save or close Skills & templates in this project, then close again.");
       return false;
@@ -553,6 +643,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
   // The pane stays mounted elsewhere so a running session survives navigation.
   const assemblyAgent = keySettings.step5?.assembly_method === "agent";
   const agentStep = !autoView && ((step === "5" && assemblyAgent) || step === "1" || step === "4" || (step === "6" && coverAgent));
+  const agentVisible = agentChoice ?? (!compact || activeAgent);
   const agentShown = agentStep && agentVisible;
   const missingKeys = detail ? unmet(keyNeeds(keySettings), keyStatus?.saved) : [];
   /** Remind the user (and open the API keys tab) when a step's key is not saved. */
@@ -626,19 +717,11 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
     if (variant === "portrait" && portraitStale) return ["Panels changed", "stale"];
     return ["Ready", "ready"];
   };
-  const firstText = (...lists: unknown[]) => {
-    for (const list of lists)
-      for (const item of Array.isArray(list) ? list : [list]) {
-        const text = String(item ?? "").trim();
-        if (text) return text;
-      }
-    return "";
-  };
-  const coverCopy = {
-    title: firstText(detail?.raw.cover_titles, detail?.script.cover_titles, detail?.raw.video_titles, detail?.script.video_titles),
-    subtitle: firstText(detail?.raw.cover_subtitles, detail?.script.cover_subtitles),
-    quote: firstText(detail?.script.golden_quotes, detail?.raw.golden_quotes),
-  };
+  const coverCopy = coverText(detail);
+  function editCoverTitle() {
+    focusDraft.current = "cover";
+    changeStage("1");
+  }
   // Redraw the layout preview when the panels, the export size or the project's outputs change.
   const layoutKey = JSON.stringify([panelSettings, step5Settings.video_size, coverCopy]);
   useEffect(() => {
@@ -657,19 +740,19 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
       clearTimeout(timer);
     };
   }, [detail?.id, showingLayout, layoutKey, version]);
-  const statusKind = detail?.state.stale[step]
-    ? "needs-rebuild"
-    : detail?.state.reviewed[step]
-      ? "reviewed"
-      : detail?.ready[step]
-        ? "ready"
-        : "empty";
+  const partial = !!detail && (step === "3" || step === "4") &&
+    detail.segments.some(s => step === "3" ? !!s.audio : !!s.visual);
+  const statusKind = !detail?.ready[step] && !partial ? "empty"
+    : detail?.state.stale[step] ? "needs-rebuild"
+    : !detail?.ready[step] ? "incomplete"
+    : detail?.state.reviewed[step] ? "reviewed" : "ready";
   const outdatedCount = detail?.state.stale[step]?.segments.length ?? 0;
   const status = statusKind === "needs-rebuild" && outdatedCount
     ? t(outdatedCount === 1 ? "1 segment needs rebuild" : "{count} segments need rebuild", { count: outdatedCount })
     : t(
         {
           "needs-rebuild": "Needs rebuild",
+          incomplete: "Partially complete",
           reviewed: "Reviewed",
           ready: "Ready to review",
           empty: "Not generated",
@@ -1070,24 +1153,43 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
       );
     });
   }
-  function openNewProject() {
+  function openNewProject(mode: StartMode = "direct") {
     if (detail) { onNewTab(true); return; }
+    setStartMode(mode);
+    setNewSource("");
     setNewName("");
     // Start from the last location used, else the Grist projects folder.
     setNewLocation(localStorage.getItem("studio-location") || bootstrap?.default_location || "");
     setModal("new");
   }
+  async function pickSource(directory: boolean) {
+    try {
+      const path = await open({ directory, multiple: false });
+      if (typeof path !== "string") return;
+      setNewSource(path);
+      if (!newName.trim()) setNewName(folderName(path).replace(/\.[^.]+$/, ""));
+    } catch (error) { notice(String(error)); }
+  }
   async function newProject() {
     await action(async () => {
       if (!newName.trim()) throw new Error(t("Enter a project name."));
-      const created = await api<{ id: string }>("/projects",
-        { source: "", name: newName, location: newLocation, settings: { step1: { writing_mode: "direct" } } });
+      const fromSource = startMode === "source";
+      const created = await api<{ id: string }>("/projects", {
+        source: fromSource ? newSource.trim() : "", name: newName, location: newLocation,
+        settings: { step1: { writing_mode: fromSource ? "source" : "direct" } },
+      });
+      if (startMode === "paste") {
+        focusDraft.current = "body";
+        if (initialText.trim()) pastedDraft.current = {project:created.id,text:initialText};
+      }
       setProjects(await api<Project[]>("/projects"));
       onOpenProject(tab.key, created.id, "1");
       localStorage.setItem("studio-location", newLocation.trim());
       setModal(null);
+      setInitialText("");
       setLaunch(null);
-      notice("Project created. Activate Agent to begin writing.");
+      notice(startMode === "paste" ? initialText.trim() ? "Draft ready. Save it when you finish editing." : "Paste your text in the manuscript editor." :
+        fromSource ? "Source attached. Check the writing mode or start writing." : "Project created. Activate Agent to begin writing.");
     });
   }
   function resizeAgent(e: React.PointerEvent) {
@@ -1248,7 +1350,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               aria-label={t("New project")}
               title={t("New project")}
               disabled={!bootstrap}
-              onClick={openNewProject}
+              onClick={() => openNewProject()}
             >
               <Plus size={15} />
             </button>
@@ -1294,13 +1396,14 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               <span>{folderTail(detail.path, 2)}</span>
             </div>
           )}
+          {detail && <>
           <div className="sidebar-section-label production-label">
             {t("PRODUCTION")}
           </div>
           <div className="stage-list">
             {stages.map((s) => {
-              const ready = detail?.ready[s.id],
-                stale = detail?.state.stale[s.id],
+              const stale = detail.state.stale[s.id],
+                ready = detail.ready[s.id] && !stale,
                 working = runningJobs.some((j) => j.step === s.id) || (autoRunning && autoRun?.current === s.id);
               return (
                 <button
@@ -1315,7 +1418,6 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                     <strong>{t(s.name)}</strong>
                     <small>{t(s.description)}</small>
                   </span>
-                  {/* The check means the step has what the next one needs; outdated is shown beside it. */}
                   {stale && !working && <span className="stale-dot" title={t(stale.reason)} />}
                   {working ? (
                     <Loader2 size={13} className="spin stage-working" aria-label={t("Running")} />
@@ -1350,6 +1452,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               </small>
             </span>
           </button>
+          </>}
           <div className="sidebar-bottom">
             <button disabled={!detail} title={detail?.path} onClick={() => showFiles("")}>
               <FolderOpen size={14} /> {t("Show project folder")}
@@ -1370,27 +1473,8 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               </button>
             </div>
           ) : !detail ? (
-            <div className="connection-error">
-              <BrandMark size={42} />
-              <h1>{t("Start with a story.")}</h1>
-              <p>
-                {t(
-                  "Open an existing production or create a project to start writing.",
-                )}
-              </p>
-              <div className="editor-actions">
-                <button className="button" disabled={!bootstrap || !isTauri()} onClick={openExisting}>
-                  <FolderOpen size={15} /> {t("Open project folder")}
-                </button>
-                <button
-                  className="button primary"
-                  disabled={!bootstrap}
-                  onClick={openNewProject}
-                >
-                  <Plus size={15} /> {t("New project")}
-                </button>
-              </div>
-            </div>
+            <CreationStart disabled={!bootstrap} projects={projects} onCreate={openNewProject}
+              onProject={id=>onOpenProject(tab.key,id)} onTopics={onTopics} openFolder={openExisting}/>
           ) : autoView ? (
             <>
               <div className="production-heading">
@@ -1414,6 +1498,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               {/* Its own scroll position: the page opens at the top, not where the step page was. */}
               <div className="stage-content" key="auto-production">
                 <AutoProduction detail={detail} bootstrap={bootstrap} settings={keySettings} run={autoRun} jobs={jobs}
+                  keysChecked={!!keyStatus} onEditCopy={editCoverTitle}
                   locked={busy || activeAgent || jobLock || unsaved || writingPending}
                   lockReason={activeAgent ? "Finish the Agent session first." : jobLock ? "Wait for the running job to finish."
                     : unsaved || writingPending ? "Save your changes first." : busy ? "Working…" : ""}
@@ -1439,15 +1524,16 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                     <span className="status-dot" />
                     {status}
                   </span>
-                  {(detail.state.stale[step] || (step === "4" && detail.state.summary_stale) || (step === "5" && detail.state.three_by_four_stale)) && (
+                  {canKeepOutputs(detail, step, openingEnabled) && (
                     <button
                       className="button small"
                       disabled={busy || jobLock || activeAgent}
                       title={t("Keep these outputs as they are. Nothing is regenerated.")}
                       onClick={() =>
                         action(async () => {
-                          setDetail(await api<Detail>(projectRoute(detail.id) + "/keep-current", { step, summary: true, three_by_four: true }));
-                          notice("Kept the current outputs. This step no longer needs a rebuild.");
+                          const updated = await api<Detail>(projectRoute(detail.id) + "/keep-current", { step, summary: true, three_by_four: true });
+                          setDetail(updated);
+                          notice(updated.ready[step] && !updated.state.stale[step] ? "Kept the current outputs. This step no longer needs a rebuild." : "Existing outputs kept. Missing segments still need to be made.");
                         })
                       }
                     >
@@ -1486,9 +1572,10 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                       <Save size={13} /> {t("Save changes")}
                     </button>
                   )}
-                  {["1","2","4","5"].includes(step) && <button className="button small" onClick={()=>setMediaOpen(true)}
+                  {["1","2","4","5"].includes(step) && <button className="button small project-media" onClick={()=>setMediaOpen("local")}
                     disabled={busy || !!unsaved || jobLock || activeAgent}>
-                    {step==="4" && segment?.binding ? t("Locked media") : t("Media library")}
+                    {(step==="2" || step==="4") && segment
+                      ? t(segment.binding ? "Locked · {index}" : "Media for {index}", {index:segment.index}) : t("Project media")}
                   </button>}
                   {step === "2" && <SegmentationControls settings={keySettings.step2 || {}} disabled={busy || activeAgent || jobLock}
                     onChange={(patch) => saveSettings("step2", patch)} />}
@@ -1507,7 +1594,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                     title={t(visualSelectionError || (openingEnabled ? "Enter numbers or ranges, for example 2, 5-8. Use 0 for the opening." : "Enter numbers or ranges, for example 2, 5-8."))}
                     aria-invalid={Boolean(visualSelectionError)} disabled={busy || unsaved || jobLock || activeAgent}
                     onChange={(e) => setVisualNumbers(e.target.value)} />}
-                  <button
+                  {step !== "1" && <button
                     className="button small"
                     disabled={busy || jobLock || activeAgent || (step === "4" && (unsaved || Boolean(visualSelectionError)))}
                     onClick={() => {
@@ -1525,20 +1612,77 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                       setModal("generate");
                     }}
                   >
-                    <RefreshCw size={13} /> {t(step === "6" && coverAgent ? "New cover design" : step === "5" && assemblyAgent ? "New video edit" : "Generate")}
-                  </button>
+                    <RefreshCw size={13} /> {t(step === "6" ? coverAgent ? "New cover design" : "Generate covers" :
+                      step === "5" ? assemblyAgent ? "New video edit" : "Assemble video" :
+                      step === "2" ? "Generate segments" : step === "3" ? "Generate voice" : "Generate visuals")}
+                  </button>}
                 </div>
               </div>
-              <div className="stage-content">
+              <div className="stage-content" key={step}>
                 {step === "1" ? (
                   <div className="manuscript-workspace">
+                    {manuscriptConflict && <ManuscriptConflict key={detail.hashes.raw}
+                      draft={draft} disk={detail.raw} selections={draftSelections}
+                      disabled={busy || activeAgent || jobLock} onResolve={resolveManuscript}/>}
                     {detail.state.brief && <BriefPanel key={detail.state.brief.created} brief={detail.state.brief}
                       id={detail.id} review={detail.state.brief_review} disabled={busy||!!unsaved||jobLock||activeAgent} updated={setDetail}/>}
-                    {writing && <WritingSetup value={writing} bootstrap={bootstrap}
+                    {detail.state.brief && <TopicMedia id={active && !mediaOpen ? detail.id : undefined}
+                      disabled={busy || unsaved || jobLock || activeAgent} open={setMediaOpen}/>}
+                    {writing && <WritingSetup value={writing} bootstrap={bootstrap} hasBrief={!!detail.state.brief}
                       disabled={busy || activeAgent || jobLock} pending={writingPending}
                       onChange={editWriting} onEditSkill={() => openLibrary()}
                       onSave={() => action(async () => { await saveWriting(); notice("Writing setup saved."); })} />}
-                    {/* The source name comes first: the opening clip shows it under the quote. */}
+                    <div className="draft-toolbar">
+                      <button className={"button small" + (!String(draft.content || "").trim() ? " primary" : "")}
+                        disabled={dirty || busy || activeAgent || jobLock} onClick={activate}>
+                        <TerminalSquare size={14}/>
+                        {t(detail.state.brief && writing?.mode === "direct" ? "Start Agent with brief" :
+                          writing?.mode === "source" ? "Start Agent with sources" : "Open writing assistant")}
+                      </button>
+                      {String(draft.content || "").trim() && <>
+                        <button className="button small draft-next" disabled={busy || activeAgent || jobLock}
+                          onClick={()=>dirty || writingPending ? saveAndContinue("2") : changeStage("2")}>
+                          {t(dirty || writingPending ? "Save and go to segments" : "Adjust step by step")}<ArrowRight size={14}/>
+                        </button>
+                        <button className="button small primary" disabled={busy || activeAgent || jobLock}
+                          onClick={()=>dirty || writingPending ? saveAndContinue("auto") : openAuto()}>
+                          <Zap size={14}/>{t(dirty || writingPending ? "Save and set up production" : "Auto production")}
+                        </button>
+                      </>}
+                    </div>
+                    <div className="editor-heading">
+                      <span>{t("Manuscript")}</span>
+                      <span className="mono muted">
+                        {t("{lines} lines · {sentences} sentences · {characters} characters", {
+                          ...textCounts(String(draft.content || "")),
+                          characters: String(draft.content || "").length.toLocaleString(locale),
+                        })}
+                      </span>
+                    </div>
+                    <NumberedText
+                      className="manuscript-editor"
+                      ariaLabel={t("Manuscript editor")}
+                      value={String(draft.content || "")}
+                      placeholder={t("Type or paste your manuscript here. You can also start the writing assistant above.")}
+                      onChange={(content) => edit({ ...draft, content })}
+                      disabled={activeAgent || busy || jobLock}
+                    />
+                    <details ref={metadata} className="draft-extras">
+                      <summary>{t("Titles, opening and source")}
+                        <small>{openingSummary}</small>
+                      </summary>
+                      <div className="cover-fields">
+                    <MetadataCandidates
+                      value={draft}
+                      fields={["cover_titles", "cover_subtitles"]}
+                      selections={draftSelections}
+                      disabled={activeAgent || busy || jobLock}
+                      onChange={(value, selections) => {
+                        edit(value);
+                        setDraftSelections(selections);
+                      }}
+                    />
+                      </div>
                     <label className="field source-name-field">
                       <span>{t("Source name")}</span>
                       <input value={String(draft.source_name || "")} aria-label={t("Source name")}
@@ -1547,7 +1691,6 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                         onChange={(e) => edit({ ...draft, source_name: e.target.value })} />
                       <small className="field-hint">{t("The book or source this video is about. The opening clip shows it under the quote.")}</small>
                     </label>
-                    {/* The title comes first, then the opening quote; cover text stays with the manuscript below. */}
                     <MetadataCandidates value={draft} selections={draftSelections}
                       fields={["video_titles"]} showHeading={false} className="title-candidates"
                       disabled={activeAgent || busy || jobLock}
@@ -1580,64 +1723,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                           <p className="opening-quote-hint" role="status">{t("Enter and save an opening quote, or turn it off to continue without one.")}</p>}
                       </div>
                     </section>
-                    <div className="editor-heading">
-                      <span>{t("Manuscript")}</span>
-                      <span className="mono muted">
-                        {t("{lines} lines · {sentences} sentences · {characters} characters", {
-                          ...textCounts(String(draft.content || "")),
-                          characters: String(draft.content || "").length.toLocaleString(locale),
-                        })}
-                      </span>
-                    </div>
-                    <NumberedText
-                      className="manuscript-editor"
-                      ariaLabel={t("Manuscript editor")}
-                      value={String(draft.content || "")}
-                      placeholder={t(
-                        "Choose a writing mode above, then activate Agent or enter your manuscript here.",
-                      )}
-                      onChange={(content) => edit({ ...draft, content })}
-                      disabled={activeAgent}
-                    />
-                    <MetadataCandidates
-                      value={draft}
-                      fields={["cover_titles", "cover_subtitles"]}
-                      selections={draftSelections}
-                      disabled={activeAgent || busy || jobLock}
-                      onChange={(value, selections) => {
-                        edit(value);
-                        setDraftSelections(selections);
-                      }}
-                    />
-                    <div className="editor-actions">
-                      <button
-                        className="button primary"
-                        disabled={dirty || busy || activeAgent || jobLock}
-                        onClick={activate}
-                      >
-                        <TerminalSquare size={14} />{" "}
-                        {t("Activate writing agent")}
-                      </button>
-                      <button
-                        className="button"
-                        disabled={!dirty || busy || activeAgent || jobLock}
-                        onClick={save}
-                      >
-                        <Save size={14} /> {t("Save manuscript")}
-                      </button>
-                    </div>
-                    {detail.ready["1"] && !dirty && !activeAgent && (
-                      <div className="auto-cta">
-                        <Zap size={18} />
-                        <div>
-                          <strong>{t(detail.segments.length ? "Update the rest of the production" : "Manuscript ready")}</strong>
-                          <span>{t("Set up Segments through Covers on one page, then Grist makes the video in the background.")}</span>
-                        </div>
-                        <button className="button primary small" onClick={openAuto}>
-                          {t("Set up auto production")} <ArrowRight size={13} />
-                        </button>
-                      </div>
-                    )}
+                    </details>
                   </div>
                 ) : step === "2" ? (
                   <>
@@ -1654,6 +1740,11 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                   </>
                 ) : (
                   <div className={`media-workspace${step === "3" ? " voice-workspace" : step === "4" ? " visuals-workspace" : step === "6" ? " covers-workspace" : ""}`}>
+                    {step==="4" && detail.state.brief && <TopicMedia id={active && !mediaOpen ? detail.id : undefined}
+                      disabled={busy || unsaved || jobLock || activeAgent} open={setMediaOpen}/>}
+                    {(step==="5" || step==="6") && <Delivery detail={detail} chosen={chosenCover(detail)}
+                      disabled={busy || !!unsaved || jobLock || activeAgent} show={showFiles}
+                      credits={()=>setMediaOpen("ledger")} covers={step==="5" ? ()=>changeStage("6") : undefined}/>}
                     {(step==="4" || step==="5") && !!detail.state.media_issues?.length && <div className="desk-error">
                       {detail.state.media_issues.map(m=>m.index+" · "+t(m.reason)).join(" / ")}
                     </div>}
@@ -1672,7 +1763,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                         disabled={busy || jobLock || activeAgent} musicUrl={musicUrl} onChange={saveSettings} onAddMusic={addMusic} />}
                     </AssemblyEditing>}
                     {step === "6" && <>
-                      <CoverSetup key={detail.id} settings={keySettings.step6 || {}} library={bootstrap?.library}
+                      <CoverSetup key={detail.id} settings={keySettings.step6 || {}} library={bootstrap?.library} onEditCopy={editCoverTitle}
                         disabled={busy || activeAgent || jobLock} copy={coverCopy}
                         agentMode={agentNames[selectedAgent(keySettings, "6")]}
                         onChange={saveCoverSetting} onEditStyles={() => openLibrary("cover_styles")} />
@@ -2197,6 +2288,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                 onFinished={finished}
                 onClose={() => setAgentVisible(false)}
                 onError={notice}
+                hasCoverTitle={!!coverCopy.title}
                 directWriting={step === "1" && writing?.mode === "direct"}
                 hasBrief={step==="1" && !!detail.state.brief && writing?.mode==="direct"}
                 noWritingSkill={step === "1" && writing?.agent_skill === ""}
@@ -2341,9 +2433,34 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
             onClose={() => setClipView(null)} />
         );
       })()}
-      {mediaOpen && detail && <MediaDesk close={()=>{setMediaOpen(false); void load(detail.id);}}
+      {destination && <div className="modal-backdrop" onKeyDown={e=>{if(e.key==="Escape") setDestination(null);}}>
+        <section className="modal stage-confirm" role="alertdialog" aria-modal="true" aria-labelledby={uid+"-continue"}>
+          <div className="modal-heading"><h2 id={uid+"-continue"}>{t("Save changes before moving on?")}</h2></div>
+          <div className="modal-content">
+            <p>{unsavedItems.split("\n").map(key=>t(key)).join(" · ")}</p>
+            <p className="small-muted">{t("Affected outputs will be marked for update. Nothing will be generated yet.")}</p>
+          </div>
+          <div className="modal-actions">
+            <button className="button" onClick={()=>setDestination(null)}>{t("Keep editing")}</button>
+            <button className="button primary" autoFocus disabled={busy || jobLock || activeAgent} onClick={()=>saveAndContinue(destination)}>
+              <Save size={14}/>{t("Save and go to {step}", {step:t(destination==="auto" ? "Auto production" : stages.find(s=>s.id===destination)!.name)})}
+            </button>
+          </div>
+        </section>
+      </div>}
+      {mediaOpen && detail && <MediaDesk initialTab={mediaOpen} close={()=>{setMediaOpen(null); void load(detail.id);}}
         project={{detail,segment:step==="2" || step==="4" ? segment : undefined,
-          update:updated=>{setDetail(updated);initializeDraft(updated,step);setMediaOpen(false);}}}/>}
+          update:(updated,index,stay)=>{
+            setDetail(updated);
+            initializeDraft(updated,step);
+            setVersion(v=>v+1);
+            setSelected(index);
+            setSearch("");
+            if (!stay) {
+              setMediaOpen(null);
+              notice(t(updated.segments.find(s=>s.index===index)?.binding ? "Media locked to segment {index}" : "Media released from segment {index}",{index}));
+            }
+          }}}/>}
       {modal && modal !== "settings" && modal !== "library" && (
         <div className="modal-backdrop">
           <section
@@ -2377,13 +2494,38 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
             <div className="modal-content">
               {modal === "new" && (
                 <>
-                  <p className="muted">
-                    {t("Choose a name and where to store this project, then pick document-based or direct writing at the top of Step 1.")}
-                  </p>
+                  <div className="start-mode" role="group" aria-label={t("Writing mode")}>
+                    {(["source","paste","direct"] as const).map(mode =>
+                      <button key={mode} type="button" disabled={busy || (pendingPaste && mode!=="paste")} aria-pressed={startMode===mode} onClick={()=>setStartMode(mode)}>
+                        {t(mode==="source" ? "Import sources" : mode==="paste" ? "Paste a manuscript" : "Free writing")}
+                      </button>)}
+                  </div>
+                  {startMode==="paste" && <label className="field">
+                    <span>{t("Manuscript")}</span>
+                    <textarea rows={5} autoFocus value={initialText} disabled={busy}
+                      placeholder={t("Paste your text here or open the editor first.")}
+                      onChange={e=>{
+                        const next = e.target.value;
+                        setInitialText(next);
+                        if (!newName.trim() || newName===initialText.trim().split(/\r?\n/)[0].slice(0,40))
+                          setNewName(next.trim().split(/\r?\n/)[0].slice(0,40));
+                      }}/>
+                    {pendingPaste && <small className="field-hint">{t("This will open as an editable draft. Clear the text to switch modes.")}</small>}
+                  </label>}
+                  {startMode==="source" && <div className="field">
+                    <label htmlFor={uid+"-source"}>{t("Source document or folder")}</label>
+                    <div className="input-action">
+                      <input id={uid+"-source"} value={newSource} placeholder={t("Source document path")} onChange={e=>setNewSource(e.target.value)}/>
+                      {isTauri() && <>
+                        <button className="button small" onClick={()=>pickSource(false)}>{t("Choose file")}</button>
+                        <button className="button small" onClick={()=>pickSource(true)}>{t("Choose folder")}</button>
+                      </>}
+                    </div>
+                  </div>}
                   <label className="field">
                     <span>{t("Project name")}</span>
                     <input
-                      autoFocus
+                      autoFocus={startMode!=="paste"}
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
                       placeholder={t("Name your production")}
@@ -2682,7 +2824,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
               {modal === "new" && (
                 <button
                   className="button primary"
-                  disabled={busy || !newName.trim() || !newLocation.trim()}
+                  disabled={busy || !newName.trim() || !newLocation.trim() || (startMode==="source" && !newSource.trim())}
                   onClick={() => newProject()}
                 >
                   {t("Create project")}

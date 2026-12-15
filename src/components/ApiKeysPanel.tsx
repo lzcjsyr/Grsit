@@ -76,7 +76,8 @@ const groups: { id: KeyGroup; title: string; description: string; icon: typeof I
 ];
 
 /** Saved provider keys, grouped by what they do, against what the project's settings need. */
-export default function ApiKeysPanel({ settings, onStatus }: {
+export default function ApiKeysPanel({ settings, onStatus, onlyGroup }: {
+  onlyGroup?: KeyGroup;
   settings?: Settings | null;
   onStatus?: (status: KeyStatus) => void;
 }) {
@@ -170,7 +171,7 @@ export default function ApiKeysPanel({ settings, onStatus }: {
       <p className="credential-message" role="status">
         {message || (native && !status && !error ? t("Checking saved keys…") : "")}
       </p>
-      {groups.map((group) => (
+      {groups.filter(group => !onlyGroup || group.id === onlyGroup).map((group) => (
         <section className="credential-group" key={group.id} aria-labelledby={`${uid}-key-group-${group.id}`}>
           <h4 id={`${uid}-key-group-${group.id}`}><group.icon size={15} /> {t(group.title)}</h4>
           <p className="small-muted">{t(group.description)}</p>

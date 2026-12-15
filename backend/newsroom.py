@@ -228,7 +228,9 @@ class Desk:
             setup["agent_skill"] = "topic-explainer"
         except (ValueError, KeyError, FileNotFoundError):
             pass
-        settings = {"step1": setup, "step5": {"assembly_method": "standard"}}
+        # News starts with the story. Pin only this project's preferences.
+        settings = {"step1": setup, "step5": {"assembly_method": "standard"},
+                    "global": {"opening_quote": False}}
         result = self.studio.create(dict(name=body.get("name") or brief["angle"] or topic["title"],
                                          location=body.get("location"), settings=settings))
         project = self.studio.project(result["id"])
@@ -305,6 +307,20 @@ class Desk:
                         self.collecting.discard(key)
             threading.Thread(target=task, daemon=True).start()
             return {"started": True}
+
+    def search_progress(self, pid):
+        """Read only local results, without searching again or loading the asset catalog."""
+        key = source.key(str(self.studio.project(pid)))
+        online = self.store.get("results", key, {})
+        youtube = self.youtube.project_results(key)
+        def status(result, running):
+            if running:
+                return "searching"
+            if (result.get("error") or result.get("errors")) and not result.get("items"):
+                return "failed"
+            return len(result["items"]) if "items" in result else None
+        return {"online": status(online, key in self.collecting),
+                "youtube": status(youtube, youtube.get("running"))}
 
     def materials(self, pid, index):
         d = self.studio.detail(pid)

@@ -71,8 +71,14 @@ try {
   const click=async selector=>{await page.waitForSelector(selector,{visible:true,timeout:14000});await page.click(selector);};
   const capture=async name=>page.screenshot({path:resolve("build","news-"+name+".png")});
   try {
-    await click(".desk-tab:nth-child(2)");
-    await click(".desk-sidebar button:nth-child(4)");
+    await page.waitForSelector(".creation-choices button:not(:disabled)");
+    assert.equal(await page.$$eval(".creation-choices button", buttons=>buttons.length),4);
+    assert.equal(await page.$(".stage-item.active"),null);
+    await click(".creation-choices button:first-child");
+    await page.waitForSelector(".desk-inspector textarea");
+    await page.type(".desk-inspector textarea","今日 ");
+    const angle=await page.$eval(".desk-inspector textarea", el=>el.value);
+    await click(".desk-inspector .link-button");
     await click(".desk-wide .desk-check input");
     await click(".desk-wide .primary:not(:disabled)");
     await page.waitForSelector(".yt-search");
@@ -81,12 +87,29 @@ try {
     await click(".yt-search details input[type=checkbox]");
     await click(".yt-search details .button");
     await page.waitForFunction(()=>document.querySelector(".yt-search details .button").innerText.includes("已保存"));
-    await click(".desk-tab");
+    await click(".desk-surface[role=dialog] .desk-head button:last-child");
     await page.waitForSelector(".desk-inspector textarea");
+    assert.equal(await page.$eval(".desk-inspector textarea", el=>el.value),angle);
     await click(".desk-inspector .desk-check:last-of-type input:not(:disabled)");
     await capture("topics");
     await click(".desk-inspector .button.primary");
     await page.waitForSelector(".brief-panel",{visible:true});
+    await page.waitForFunction(()=>/YouTube.*[1-9]/.test(document.querySelector(".topic-progress")?.textContent || ""));
+    await page.setViewport({width:1000,height:720});
+    await page.waitForSelector(".agent-container.hidden");
+    assert.ok(await page.$eval(".manuscript-editor",el=>el.getBoundingClientRect().top < innerHeight-100));
+    await click(".autorun-entry");
+    await click(".auto-checks .problem button");
+    await page.setViewport({width:1320,height:840});
+    await page.waitForSelector(".manuscript-editor");
+    await page.focus(".manuscript-editor");
+    await page.keyboard.sendCharacter("测试铁路\n地铁首班车已出发");
+    await click(".stage-item:nth-child(2)");
+    await click(".stage-confirm .primary");
+    await page.waitForSelector(".stage-item:nth-child(2).active");
+    await click(".stage-item:first-child");
+    await page.waitForSelector(".manuscript-editor");
+    assert.equal(await page.$eval(".manuscript-editor",el=>el.value),"测试铁路\n地铁首班车已出发");
     await click(".brief-panel summary");
     await capture("brief");
     await click(".desk-tab:nth-child(2)");
@@ -117,6 +140,12 @@ try {
       {index:2,content:"地铁首班车已出发",visualizer:"image",estimated_duration:5}
     ]}});
     const path=(await api(project)).path;
+    // Before generating audio, keeping the current result must not be offered.
+    await page.reload();
+    await page.waitForSelector(".stage-item.active");
+    await click(".stage-item:nth-child(3)");
+    await page.waitForSelector(".voice-workspace");
+    assert.equal(await page.$(".production-name button"),null);
     const video=join(data,"original.mp4");
     for (const args of [
       ["-f","lavfi","-i","testsrc2=size=320x180:rate=30:duration=5","-c:v","libx264","-threads","2",video],
@@ -126,10 +155,9 @@ try {
       assert.equal(generated.status,0,generated.stderr?.toString());
     }
     await page.reload();
-    await page.waitForFunction(()=>Array.from(document.querySelectorAll(".project-workspace button"))
-      .some(button=>button.innerText.trim()==="智能素材库" && !button.disabled));
-    await page.evaluate(()=>Array.from(document.querySelectorAll(".project-workspace button"))
-      .find(button=>button.innerText.trim()==="智能素材库").click());
+    await page.waitForSelector(".stage-item.active");
+    await click(".stage-item:nth-child(4)");
+    await click(".project-workspace:not([hidden]) .project-media:not(:disabled)");
     await page.waitForSelector(".desk-sidebar select");
     await page.select(".desk-sidebar select","2");
     await page.waitForSelector(".desk-inspector .button.primary");
@@ -139,14 +167,14 @@ try {
     const result=await api(project);
     assert.equal(result.segments[1].binding.role,"card");
     assert.ok(!result.segments[0].binding);
+    assert.match(await page.$eval(".project-media",button=>button.innerText),/第 2 段已锁定/);
     const stale=await fetch("http://127.0.0.1:"+port+"/api"+project+"/release-media", {
       method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
       body:JSON.stringify({index:2,revision:"stale"}),
     });
     assert.equal(stale.status,409);
     assert.ok((await api(project)).segments[1].binding);
-    await page.evaluate(()=>Array.from(document.querySelectorAll(".project-workspace button"))
-      .find(button=>button.innerText.trim()==="智能素材库").click());
+    await click(".project-workspace:not([hidden]) .project-media:not(:disabled)");
     await page.waitForSelector(".desk-sidebar select");
     await page.select(".desk-sidebar select","1");
     await click(".desk-sidebar button:nth-child(4)");
@@ -192,6 +220,47 @@ try {
     assert.equal(bound.segments[1].binding.role,"card");
     assert.deepEqual(errors,[]);
     console.log("Topics, YouTube search, preview bounds, original import and independent segment bindings passed");
+
+    // Use a separate tab and the real service to simulate a second editor.
+    const active=".project-workspace:not([hidden]) ";
+    await click(".new-project-tab");
+    await click(active+".creation-choices button:nth-child(3):not(:disabled)");
+    await page.focus(active+".modal textarea");
+    await page.keyboard.sendCharacter("城市通勤方案\n这是本地草稿。");
+    await click(active+".modal-actions .primary");
+    await click(active+".draft-next");
+    await page.waitForSelector(active+".stage-item:nth-child(2).active");
+    const pasted=(await api("/projects")).find(p=>p.source_name==="城市通勤方案");
+    const pastePath="/projects/"+encodeURIComponent(pasted.id);
+    const writeExternally=async content=>{
+      const original=await api(pastePath);
+      await api(pastePath+"/save",{kind:"raw",value:{...original.raw,content},expected_hash:original.hashes.raw});
+    };
+    await click(active+".stage-item:first-child");
+    await page.focus(active+".manuscript-editor");
+    await page.keyboard.sendCharacter("我的新稿");
+    await writeExternally("外部版本一");
+    await click(active+".production-actions button.primary");
+    await click(active+".use-draft");
+    assert.match(await page.$eval(active+".version-pair",el=>el.innerText),/外部版本一/);
+    await writeExternally("外部版本二");
+    await click(active+".confirm-version");
+    await page.waitForFunction(selector=>document.querySelector(selector)?.innerText.includes("外部版本二"),{},active+".version-pair");
+    assert.equal((await api(pastePath)).raw.content,"外部版本二");
+    await click(active+".use-draft");
+    await click(active+".confirm-version");
+    await page.waitForSelector(active+".manuscript-conflict",{hidden:true});
+    assert.match((await api(pastePath)).raw.content,/我的新稿/);
+    await page.focus(active+".manuscript-editor");
+    await page.keyboard.sendCharacter("再次修改");
+    await writeExternally("外部版本三");
+    await click(active+".production-actions button.primary");
+    await click(active+".use-disk");
+    await click(active+".confirm-version");
+    await page.waitForSelector(active+".manuscript-conflict",{hidden:true});
+    assert.equal(await page.$eval(active+".manuscript-editor",el=>el.value),"外部版本三");
+    assert.deepEqual(errors,Array(3).fill("409 /api"+pastePath+"/save"));
+    console.log("Pasting, concurrent edits, repeated conflicts and both version choices passed");
   } catch(e) {
     await capture("failure");
     console.error(errors,await page.evaluate(()=>document.body.innerText.slice(0,600)));

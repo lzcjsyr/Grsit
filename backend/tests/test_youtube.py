@@ -120,6 +120,7 @@ class YouTubeTests(unittest.TestCase):
                     break
                 time.sleep(.02)
         self.assertEqual(self.yt.project_results(key)["items"][0]["id"],ID)
+        self.assertEqual(self.news.search_progress(item["id"])["youtube"], len(self.yt.project_results(key)["items"]))
         self.assertEqual(self.yt.project_results(key)["filters"]["channel"],CHANNEL)
         self.assertEqual(self.yt.project_results(key)["filters"]["query"],"metro")
         self.assertTrue(self.yt.project_results(key)["filters"]["hd"])

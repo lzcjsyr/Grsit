@@ -78,6 +78,7 @@ class DeskTests(unittest.TestCase):
         detail = self.studio.detail(result["id"])
         self.assertEqual(detail["state"]["brief"]["angle"], body["angle"])
         self.assertEqual(detail["state"]["settings"]["step5"]["assembly_method"], "standard")
+        self.assertFalse(detail["state"]["project_overrides"]["global"]["opening_quote"])
         self.assertTrue((Path(result["path"])/".studio/discovery/brief.json").exists())
         from context import prepare
         for headless in (False, True):
