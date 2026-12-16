@@ -55,9 +55,10 @@ export function VoiceFields({ settings, disabled, onChange }: Props) {
     <label className="field"><span>{t("TTS model")}</span>
       <select aria-label={t("TTS model")} value={model} title={model} disabled={disabled}
         onChange={(e) => onChange({ tts_model: e.target.value })}>
-        {!["seed-tts-2.0-standard", "seed-tts-2.0-expressive"].includes(model) && <option value={model}>{model}</option>}
+        {!["seed-tts-2.0-standard", "seed-tts-2.0-expressive", "seed-tts-3.0"].includes(model) && <option value={model}>{model}</option>}
         <option value="seed-tts-2.0-standard">{t("Standard · seed-tts-2.0-standard")}</option>
         <option value="seed-tts-2.0-expressive">{t("Expressive · seed-tts-2.0-expressive")}</option>
+        <option value="seed-tts-3.0">{t("3.0 · seed-tts-3.0")}</option>
       </select>
     </label>
     <NumberSetting label={t("Speaking rate")} value={Number(settings.speech_rate ?? 25)} min={-50} max={100}

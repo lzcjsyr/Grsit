@@ -7,6 +7,7 @@ import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "./styles.css";
+import "./workflow.css";
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

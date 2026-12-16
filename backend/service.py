@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 PROTOCOL = 1
@@ -48,7 +48,8 @@ def publish_endpoint(data: Path, port: int, token: str):
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"protocol": PROTOCOL, "pid": os.getpid(), "port": port, "token": token}, stream)
+            json.dump({"protocol": PROTOCOL, "pid": os.getpid(), "port": port, "token": token,
+                       "features": ["automatic-footage"]}, stream)
         pending.replace(endpoint)
         try:
             yield
@@ -86,7 +87,24 @@ def discover(data: Path):
 
 def ensure(data: Path, engine: Path, workspace: Path, server: Path, credentials: dict):
     if existing := discover(data):
-        return existing
+        if "automatic-footage" in existing.get("features", []):
+            return existing
+        # The previous service silently ignored new autorun fields. On the next launch,
+        # ask it to retire only if idle. A busy service keeps serving its existing jobs.
+        try:
+            request(existing, "/api/service/stop", b"{}", timeout=5)
+        except HTTPError as exc:
+            if exc.code == 409:
+                exc.close()
+                return existing
+            raise
+        deadline = time.monotonic() + 8
+        while (data / ENDPOINT).exists():
+            if time.monotonic() >= deadline:
+                raise ValueError("Finish running jobs, then restart the Grist service to use the new features.")
+            if (other := discover(data)) and other["pid"] != existing["pid"]:
+                return other
+            time.sleep(.1)
     logs = data / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-u", str(server), "--shared", "--data", str(data),

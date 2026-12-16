@@ -11,6 +11,27 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const build = path.join(root, "build");
 const runtime = path.join(build, "runtime");
+
+// On Windows, a lingering shared `server.py` running from `src-tauri/target/*/runtime/python/python.exe`
+// locks the executable so the next `tauri dev` / `tauri build` resource copy fails with os error 32.
+if (process.platform === "win32") {
+  const targetDir = path.join(root, "src-tauri", "target").replace(/'/g, "''");
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower().Contains('${targetDir.toLowerCase()}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output $_.ProcessId }`,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    if (out) console.log(`Stopped lingering target process(es) before Tauri build: ${out.split(/\r?\n/).join(", ")}`);
+  } catch {
+    // Best effort: never block staging if WMI/PowerShell is unavailable.
+  }
+}
 const backup = path.join(build, ".runtime-prune-backup");
 const manifestFile = path.join(runtime, "manifest.json");
 const KEEP_SDK_PACKAGES = new Set([

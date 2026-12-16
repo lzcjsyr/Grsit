@@ -37,5 +37,13 @@ class VoiceSettingsTests(unittest.TestCase):
                 path.write_text(yaml.safe_dump(merged, allow_unicode=True))
                 self.assertEqual(get_generation_params(path)['mute_cut_threshold'], expected, trim)
 
+    def test_resource_for_voice_supports_seed_tts_3(self):
+        from core.infra.ai.tts_client import TIMED_RESOURCES, resource_for_voice
+        self.assertIn('seed-tts-3.0', TIMED_RESOURCES)
+        self.assertEqual(resource_for_voice('multi_female_zhishuaiyingzi_v3_uranus_bigtts', 'seed-icl-2.0'), 'seed-tts-3.0')
+        self.assertEqual(resource_for_voice('zh_female_vv_uranus_bigtts', 'seed-icl-2.0'), 'seed-tts-2.0')
+        self.assertEqual(resource_for_voice('zh_female_vv_uranus_bigtts', 'seed-icl-2.0', 'seed-tts-3.0'), 'seed-tts-3.0')
+        self.assertEqual(resource_for_voice('S_MKj17k802', 'seed-tts-3.0'), 'seed-icl-2.0')
+
 
 if __name__ == '__main__': unittest.main()

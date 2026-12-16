@@ -16,6 +16,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 ENGINE = BACKEND.parent / "build/engine"
 sys.path.insert(0, str(BACKEND))
 from service import discover, request  # noqa: E402
+from server import windows_process_alive  # noqa: E402
 
 
 class CliTests(unittest.TestCase):
@@ -71,7 +72,9 @@ class CliTests(unittest.TestCase):
         except OSError:
             pass
         for _ in range(60):
-            if not (cls.data / "service.json").exists():
+            # Windows keeps the service log locked until the process exits, after unpublishing.
+            if not (cls.data / "service.json").exists() and (
+                    os.name != "nt" or not windows_process_alive(cls.endpoint["pid"])):
                 break
             time.sleep(0.05)
 

@@ -25,7 +25,7 @@ def check_image_model(server, model):
 def read_script(project):
     for name in ["script.json", "raw.json"]:
         if (project / "text" / name).is_file():
-            return json.loads((project / "text" / name).read_text())
+            return json.loads((project / "text" / name).read_text(encoding="utf-8"))
     return {}
 
 
@@ -75,9 +75,19 @@ def panel_preview(project, params, output):
     return {"success": True, "source": source}
 
 
+def _clean_path(raw):
+    text = str(raw)
+    if os.name == "nt" and text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 def run(request):
-    engine = Path(request["engine"])
-    project = Path(request["project"])
+    for var in ("AIGC_MOTION_MODULES", "AIGC_BROWSER_PATH", "AIGC_FFMPEG_PATH", "AIGC_FFPROBE_PATH", "PRODUCER_HEADLESS_SHELL_PATH", "IMAGEIO_FFMPEG_EXE"):
+        if os.name == "nt" and os.environ.get(var, "").startswith("\\\\?\\"):
+            os.environ[var] = os.environ[var][4:]
+    engine = Path(_clean_path(request["engine"]))
+    project = Path(_clean_path(request["project"]))
     # Every job imports the engine. The app starts this process without PYTHONPATH, so it is found here.
     sys.path.insert(0, str(engine))
     if request["step"] == "6" and request.get("mode") == "cover_render":
@@ -90,7 +100,7 @@ def run(request):
     os.chdir(project)
     import yaml
     from core.config import apply_yaml_config, get_generation_params, config
-    merged = yaml.safe_load((engine / "config.example.yaml").read_text())
+    merged = yaml.safe_load((engine / "config.example.yaml").read_text(encoding="utf-8"))
     from server import engine_settings
     for section, fields in engine_settings(request.get("settings", {})).items():
         merged.setdefault(section, {}).update(fields)
@@ -157,6 +167,12 @@ def run(request):
         if not master.is_file():
             raise ValueError("Assemble the video first. The 3:4 copy is made from the current landscape video.")
         print("Building the 3:4 copy from the landscape video…", flush=True)
+        if request.get("catalog_data"):
+            from media_catalog import deliver
+            def portrait(output, plan):
+                VideoComposer().export_three_by_four(str(output), read_script(project))
+                return {"success": True, "message": "3:4 copy rebuilt from the landscape video."}
+            return deliver(project, Path(request["catalog_data"]), merged, portrait, True)
         VideoComposer().export_three_by_four(str(master), read_script(project))
         return {"success": True, "message": "3:4 copy rebuilt from the landscape video."}
     if step == "5" and request.get("mode") == "preview":
@@ -178,9 +194,16 @@ def run(request):
     if step == "5":
         values["image_size"] = params.get("video_size") or params["image_size"]
         if params.get("opening_quote", True):
-            # The opening clip is made here, from the background Visuals made and the chosen quote.
-            import opening
-            values["opening_image_path"] = str(opening.ensure(project, merged.get("motion_opening") or {}, values["image_size"]))
+            if request.get("settings", {}).get("step5", {}).get("hide_opening_quote_text"):
+                for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                    bg = project / "images" / f"opening_bg{ext}"
+                    if bg.is_file():
+                        values["opening_image_path"] = str(bg)
+                        break
+            else:
+                # The opening clip is made here, from the background Visuals made and the chosen quote.
+                import opening
+                values["opening_image_path"] = str(opening.ensure(project, merged.get("motion_opening") or {}, values["image_size"]))
         # Music the user added lives in the app's data folder, not beside the bundled tracks.
         track = str(values.get("bgm_filename") or "")
         added = Path(request.get("music_dir") or "") / track
@@ -197,10 +220,15 @@ def run(request):
             check_image_model(values["cover_image_server"], params["cover_image_model"])
     if step == "3":
         # A voice left empty in Settings means the default voice.
-        default_voice = (yaml.safe_load((engine / "config.example.yaml").read_text()).get("step3") or {}).get("voice", "")
+        default_voice = (yaml.safe_load((engine / "config.example.yaml").read_text(encoding="utf-8")).get("step3") or {}).get("voice", "")
         values.update(tts_server=config.SUPPORTED_TTS_SERVERS[0], voice=params.get("voice") or default_voice)
     if step in {"3", "5"}:
         values["mute_cut_min_silence_ms"] = params.get("mute_cut_min_silence_ms", 200)
+    if step == "5" and request.get("catalog_data"):
+        from media_catalog import deliver
+        def render(output, plan):
+            return call(fn, {**values, "assembly_output": str(output), "managed_media": plan})
+        return deliver(project, Path(request["catalog_data"]), merged, render)
     if step == "3" and (local := request.get("local_voice")):
         from local_voice import PROVIDER, synthesizer
         with synthesizer(Path(local["root"]), Path(local["reference"])) as synthesize:

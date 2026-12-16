@@ -1,7 +1,7 @@
 import type { Settings } from "./types";
 
 // Which saved API key each provider uses, and which keys a project's settings need.
-export type KeyGroup = "text" | "image" | "voice";
+export type KeyGroup = "text" | "image" | "voice" | "media";
 export interface KeyProvider {
   key: string;
   name: string;
@@ -16,6 +16,7 @@ export const keyProviders: KeyProvider[] = [
   { key: "VOLCENGINE_API_KEY", name: "Volcengine / Doubao", group: "image", alsoText: true },
   { key: "GOOGLE_CLOUD_API_KEY", name: "Google", group: "image" },
   { key: "BYTEDANCE_TTS_API_KEY", name: "ByteDance TTS", group: "voice" },
+  { key: "YOUTUBE_API_KEY", name: "YouTube Data API v3", group: "media" },
 ];
 
 // Engine provider ids (settings values) → saved key. Google ADC signs in with the

@@ -45,11 +45,12 @@ step2:
 # =============================================================================
 step3:
   # 音色 ID。.env 的 BYTEDANCE_TTS_VOICE_ID 优先。声音复刻音色（S_ 开头）使用 seed-icl-2.0，
-  # 2.0 音色（*_uranus_bigtts）使用 seed-tts-2.0，1.0 音色（*_moon_bigtts）使用 seed-tts-1.0；资源会按音色自动匹配。
+  # 3.0 音色（*_v3_uranus_bigtts）使用 seed-tts-3.0，2.0 音色（*_uranus_bigtts）使用 seed-tts-2.0，
+  # 1.0 音色（*_moon_bigtts）使用 seed-tts-1.0；资源会按音色自动匹配。
   voice: S_MKj17k802
-  # 资源 ID：seed-tts-2.0 (语音合成2.0) / seed-icl-2.0 (声音复刻2.0，默认)
+  # 资源 ID：seed-tts-3.0 (语音合成3.0) / seed-tts-2.0 (语音合成2.0) / seed-icl-2.0 (声音复刻2.0，默认)
   resource_id: seed-icl-2.0
-  # TTS 模型示例：seed-tts-2.0-standard / seed-tts-2.0-expressive
+  # TTS 模型示例：seed-tts-2.0-standard / seed-tts-2.0-expressive / seed-tts-3.0
   tts_model: seed-tts-2.0-standard
   # 情感示例：neutral / happy / sad 等，具体取决于供应商支持。
   emotion: neutral
@@ -101,8 +102,9 @@ step4:
   image_style_preset: style01
   # 静态生图提示词模板，定义在 prompts/step4_image_templates.yaml：
   # - keywords：图+关键词（以图示为主、中文关键词为辅）
-  # - pure_images：无文字的电影感叙事画面（默认）
-  image_prompt_template: pure_images
+  # - pure_images：无文字的电影感叙事画面
+  # - story_scene：剧情分镜（人物一致，默认）
+  image_prompt_template: story_scene
   # 图像生成并发。Google API key / ADC 的请求上限固定为 1。
   max_concurrent_image_generation: 1
   # Seedream（doubao）最多并发 5 个请求；可调低。上限跨项目、封面和画面任务共享。
