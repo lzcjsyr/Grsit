@@ -394,7 +394,7 @@ function smokeTest() {
   for (const folder of ["engine", "backend"]) {
     run(tool("python"), ["-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash", path.join(build, folder)], { env });
   }
-  run(tool("python"), ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import core.pipeline.steps, fitz, moviepy, docx, yaml; print('Python engine imports: ok')",
+  run(tool("python"), ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import core.pipeline.steps, fitz, moviepy, docx, yaml, yt_dlp, yt_dlp_ejs; print('Python engine imports: ok')",
     path.join(build, "engine")], { env });
   run(tool("python"), [path.join(root, "scripts/check_engine_contract.py"), path.join(build, "engine"), path.join(build, "backend")], { env });
   // The agent's shell finds the bundled Python by name, and it can read every input format.

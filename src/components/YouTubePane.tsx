@@ -167,7 +167,7 @@ export default function YouTubePane({prefix, segment, brief, importVideo}:Props)
   }
   const video = items.find(item=>item.id===picked?.id);
   const privacy = <div className="desk-list">
-    <p>{t("Search sends the displayed terms and filters to YouTube Data API. Loading thumbnails or the player connects to Google and may use cookies. No video is downloaded.")}</p>
+    <p>{t("Search sends terms and filters to YouTube Data API. Previews connect to Google and may use cookies. Only Auto production with separate approval downloads videos.")}</p>
     <p>{t("Search results stay in service memory for up to 15 minutes. Marks stay on this computer. Disabling clears results and marks. Imported local files and source records remain.")}</p>
     <div className="desk-row">
       <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">{t("YouTube Terms of Service")}</a>

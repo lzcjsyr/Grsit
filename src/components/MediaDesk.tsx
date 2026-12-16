@@ -342,9 +342,13 @@ export default function MediaDesk({close,project:target,initialTab="local"}:{clo
         <h2>{t("Export credits")}</h2>
         {!Object.keys(ledger).length && <p>{t("No library media in a completed export yet.")}</p>}
         {Object.entries(ledger).map(([i,b])=><article className="desk-source" key={i}>
-          <strong>{i} · {b.name}</strong><p>{b.credit} {b.kind==="video" && b.in_ms/1000+" – "+b.out_ms/1000+"s"}</p>
-          <small>{[b.card_source,b.captured,b.author,b.license].filter(Boolean).join(" · ")}</small>
-          {b.url && <a href={b.url} target="_blank" rel="noreferrer noopener">{b.url}</a>}
+          <strong>{t("Segment {index}",{index:i})}</strong>
+          {(b.shots || [b]).map((part,n)=><div key={n}>
+            <p>{part.name} · {part.credit} {b.kind==="video" && part.in_ms/1000+" – "+part.out_ms/1000+"s"}</p>
+            {!b.shots && <small>{[b.card_source,b.captured,b.author,b.license].filter(Boolean).join(" · ")}</small>}
+            {part.url && <a href={part.url} target="_blank" rel="noreferrer noopener">{part.url}</a>}
+            {"license_url" in part && part.license_url && <> · <a href={part.license_url} target="_blank" rel="noreferrer noopener">{part.license}</a></>}
+          </div>)}
         </article>)}
       </div>}
     </fieldset>

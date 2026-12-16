@@ -13,6 +13,8 @@ import time
 import uuid
 
 import production_cli as cli
+import auto_footage
+import footage_sources
 
 STEPS = ["2", "3", "4", "5", "6"]
 ACTIVE = {"running", "stopping"}
@@ -51,13 +53,27 @@ def options_from(body):
     revise = body.get("revise", False)
     if not isinstance(instructions, str) or type(revise) is not bool:
         raise ValueError("Invalid automatic writing or revision options.")
-    return {"scope": scope, "refresh_summary": refresh, "covers": covers,
-            "steps": sorted(set(chosen)), "instructions": instructions, "revise": revise}
+    result = {"scope": scope, "refresh_summary": refresh, "covers": covers,
+              "steps": sorted(set(chosen)), "instructions": instructions, "revise": revise}
+    if footage := footage_sources.options(body.get("footage")):
+        if "4" not in chosen:
+            raise ValueError("Invalid automatic footage options.")
+        result["footage"] = footage
+    return result
+
+
+def run_settings(studio, state, body, options):
+    patch = cli.validate_settings(studio, body.get("settings", {}), studio.effective(state))
+    if options.get("footage"):
+        patch = cli.merge(patch, {"step5": {"assembly_method": "standard"}})
+    return patch
 
 
 def blocked(studio, detail, options):
     """Why automatic production cannot start from this manuscript, or None."""
     from server import first_text
+    if options.get("footage") and (problem := footage_sources.problem(studio, options["footage"])):
+        return problem
     if "5" in options["steps"] and detail["state"].get("media_issues"):
         return "Review library media before assembly."
     if "1" in options["steps"] and next_job(studio, detail["id"], "1", options, set(), detail):
@@ -92,6 +108,19 @@ def next_job(studio, project_id, step, options, done, d=None):
             return "segments", {"step": "2"}
         return None
     if step in {"3", "4"}:
+        if step == "4" and options.get("footage"):
+            outdated = set(stale["segments"]) if stale else set()
+            if "footage" not in done:
+                ids = [s["index"] for s in d["segments"] if not s.get("binding") and
+                       (everything or options["footage"]["replace"] or not s["visual"] or
+                        (stale and (not outdated or s["index"] in outdated)))]
+                if ids:
+                    return "footage", {"indices": ids}
+            # Opening backgrounds are made by the usual image job, independently of narration cuts.
+            if opening and "visuals" not in done and (everything or not d["opening"]["visual"]
+                    or (stale and (not outdated or 0 in outdated))):
+                return "visuals", {"step":"4", "mode":"segments", "batch":"selected", "indices":[], "opening":True}
+            return None
         if step == "4" and not opening and all(s.get("binding") for s in d["segments"]) and d["segments"]:
             return None
         # A missing content summary is written by the visuals job itself; an existing one only on request,
@@ -151,7 +180,7 @@ def plan(studio, project_id, body):
     options = options_from(body)
     with studio.lock:
         state = studio.state(studio.project(project_id))
-        patch = cli.validate_settings(studio, body.get("settings", {}), studio.effective(state))
+        patch = run_settings(studio, state, body, options)
         with cli.using(patch):
             return plan_with_settings(studio, project_id, options)
 
@@ -163,10 +192,16 @@ def plan_with_settings(studio, project_id, options):
         if step == "6" and not options["covers"]:
             steps.append({"step": step, "run": False, "off": True})
             continue
-        after = sorted(INPUTS.get(step, set()) & running)
+        dependencies = INPUTS.get(step, set())
+        if step == "4" and options.get("footage"):
+            dependencies = dependencies | {"3"}
+        after = sorted(dependencies & running)
         if after:
             # Its work depends on what the steps before it make.
-            steps.append({"step": step, "run": True, "after": after})
+            entry = {"step": step, "run": True, "after": after}
+            if step == "4" and options.get("footage"):
+                entry.update(footage=True, opening=studio.opening_on(d["state"]))
+            steps.append(entry)
             running.add(step)
             continue
         jobs, done = [], set()
@@ -187,6 +222,8 @@ def plan_with_settings(studio, project_id, options):
             if step == "4":
                 entry.update(images=sum(kinds[i] != "hf" for i in indices), motion=sum(kinds[i] == "hf" for i in indices),
                              summary="rewrite" if "summary" in work else "write" if job and not str(d["summary"].get("summary", "")).strip() else None)
+                if options.get("footage"):
+                    entry.update(footage=True, segments=len(work.get("footage", {}).get("indices", [])))
         steps.append(entry)
         if jobs:
             running.add(step)
@@ -194,6 +231,8 @@ def plan_with_settings(studio, project_id, options):
     if not problem:
         scheduled = {entry["step"] for entry in steps if not entry.get("off")}
         inputs = {part for step in scheduled for part in INPUTS.get(step, set()) if part not in scheduled}
+        if options.get("footage") and "3" not in scheduled:
+            inputs.add("3")
         missing = sorted(part for part in inputs if not d["ready"][part])
         if missing:
             problem = "Required outputs are missing. Run these steps first: " + ", ".join(cli.STEPS[part]["name"] for part in missing) + "."
@@ -212,7 +251,7 @@ def start(studio, project_id, body, *, agent_instructions=""):
         if studio.stopping or studio.busy(project_id):
             raise Conflict("Finish the running job or Agent session first.")
         state = studio.state(project)
-        patch = cli.validate_settings(studio, body.get("settings", {}), studio.effective(state))
+        patch = run_settings(studio, state, body, options)
         with cli.using(patch):
             problem = plan_with_settings(studio, project_id, options)["blocked"]
         if problem:
@@ -277,9 +316,13 @@ def drive_with_settings(studio, run):
                     kind, body = found
                     done.add(kind)
                     entry["status"], run["current"] = "running", step
-                    job = studio.run_job(project, body, own=True)
-                    entry["jobs"].append(job["id"])
-                    run["job"] = job["id"]
+                    if kind != "footage":
+                        job = studio.run_job(project, body, own=True)
+                        entry["jobs"].append(job["id"])
+                        run["job"] = job["id"]
+                if kind == "footage":
+                    auto_footage.produce(studio, run, body["indices"])
+                    continue
                 job = wait(studio, job["id"])
                 with studio.lock:
                     run["job"] = None
@@ -288,7 +331,7 @@ def drive_with_settings(studio, run):
                         message = "" if stopped else (job.get("result") or {}).get("message") or (job["log"][-1] if job["log"] else "")
                         return finish(run, "stopped" if stopped else "failed", entry, message)
             with studio.lock:
-                if not entry["jobs"]:
+                if not entry["jobs"] and "footage" not in done:
                     entry["status"] = "skipped"
                     continue
                 d = studio.detail(project)
@@ -302,4 +345,7 @@ def drive_with_settings(studio, run):
             finish(run, "succeeded")
     except Exception as exc:
         with studio.lock:
-            finish(run, "failed", entry, str(exc))
+            if run["status"] == "stopping" or isinstance(exc, auto_footage.Stopped):
+                finish(run, "stopped", entry)
+            else:
+                finish(run, "failed", entry, str(exc))

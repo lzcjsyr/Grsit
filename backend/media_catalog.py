@@ -191,8 +191,28 @@ class Store:
             return self.register(path, title, {"card": source, "url": url})
 
 
-def run(args, timeout=90):
+def run(args, timeout=90, *, check=None):
     try:
+        if check is not None:
+            check()
+            deadline = time.monotonic() + timeout
+            with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+                try:
+                    while True:
+                        check()
+                        try:
+                            output, _ = proc.communicate(timeout=.4)
+                            if proc.returncode:
+                                raise subprocess.CalledProcessError(proc.returncode, args)
+                            return output
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
         return subprocess.run(args, capture_output=True, timeout=timeout, check=True,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
@@ -256,8 +276,8 @@ def valid(asset):
                 (not asset.get("expires") or asset["expires"] >= datetime.date.today().isoformat()))
 
 
-def prepare(source, target, label, start_ms, seconds, size):
-    from PIL import Image, ImageDraw, ImageOps
+def make_stamp(label, size):
+    from PIL import Image, ImageDraw
     w, h = size
     stamp = Image.new("RGBA", size)
     if label:
@@ -267,6 +287,13 @@ def prepare(source, target, label, start_ms, seconds, size):
         pos = (w//24, h//22)
         draw.rectangle(draw.multiline_textbbox(pos, caption, font=face), fill=(10, 14, 18, 190))
         draw.multiline_text(pos, caption, font=face, fill="white")
+    return stamp
+
+
+def prepare(source, target, label, start_ms, seconds, size):
+    from PIL import Image, ImageOps
+    w, h = size
+    stamp = make_stamp(label, size)
     if target.suffix == ".png":
         with Image.open(source) as img:
             fitted = ImageOps.pad(ImageOps.exif_transpose(img).convert("RGB"), size, color="#111317")
@@ -347,21 +374,39 @@ def dimensions(settings):
     return w, h
 
 
-def apply(studio, pid, body):
+def sources(binding):
+    return binding.get("shots") or [binding]
+
+
+def allowed(store, binding):
+    for part in sources(binding):
+        asset = store.get("asset", part["asset_id"])
+        if not valid(asset) or asset["revision"] != part["grant"]:
+            return False
+    return True
+
+
+def apply(studio, pid, body, *, owner=None, shots=None):
+    """Only the internal automatic runner can supply an owner and an edit list."""
     from server import Conflict
     p = studio.project(pid)
     index = body["index"]
     store = studio.news.store
 
     def check():
-        if studio.busy(pid):
+        if owner is not None and (studio.autoruns.get(owner["id"]) is not owner or
+                                  owner["project"] != pid or owner["status"] != "running"):
+            raise Conflict("Automatic production stopped.")
+        if studio.busy(pid, own=owner is not None):
             raise Conflict("Finish the active project job or agent first.")
         d = studio.detail(pid)
         seg = next((s for s in d["segments"] if s["index"] == index), None)
         if not seg or d["revision"] != body["revision"]:
             raise Conflict("Project changed. Refresh before applying media.")
+        if owner is not None and seg.get("binding"):
+            raise Conflict("This segment is already locked.")
         item = store.get("asset", body["asset"])
-        if not valid(item) or item["revision"] != body["grant"]:
+        if not valid(item) or item["revision"] != body["grant"] or (shots and not allowed(store, {"shots": shots})):
             raise Conflict("Check the current permission before using this asset.")
         return seg, item, studio.effective(d["state"])
 
@@ -380,7 +425,7 @@ def apply(studio, pid, body):
     seconds = expected_duration(segment, settings) if video else 0
     start = int(body.get("in_ms", 0)) if video else 0
     end = start + round(seconds*1000)
-    if video and (not seconds or start < 0 or end > asset["duration"]*1000+1):
+    if video and (not seconds or start < 0 or (not shots and end > asset["duration"]*1000+1)):
         raise ValueError("Record narration first and choose a long enough clip.")
     size = dimensions(settings)
     original = store.path(asset)
@@ -388,13 +433,21 @@ def apply(studio, pid, body):
         raise ValueError("The original file has changed.")
     with tempfile.TemporaryDirectory(dir=store.root) as tmp:
         target = Path(tmp) / ("clip.mp4" if video else "image.png")
-        prepare(original, target, caption, start, seconds, size)
+        if shots:
+            from auto_footage import render
+            render(store, shots, target, seconds, size, owner)
+        else:
+            prepare(original, target, caption, start, seconds, size)
         binding = dict(asset_id=asset["id"], grant=asset["revision"], name=asset["name"], url=asset["url"],
                        author=asset["author"], license=asset["license"], license_url=asset["license_url"],
                        credit=asset.get("credit", ""), captured=asset.get("captured"), role=role, kind=asset["kind"],
                        card_source=asset.get("card", ""), reviewed=asset.get("reviewed"), expires=asset.get("expires"),
                        in_ms=start, out_ms=end, sha256=digest(target), source_hash=original.stem, size=list(size),
                        text_hash=news.key(segment["content"]), index=index, applied=time.time())
+        if shots:
+            binding.update(shots=shots, in_ms=0, out_ms=round(seconds*1000))
+        if owner is not None:
+            binding["automatic"] = True
         with studio.lock:
             check()
             state = studio.state(p)
@@ -447,8 +500,7 @@ def problems(store, state, segments, settings):
         segment = by_index.get(i)
         if not segment:
             continue
-        asset = store.get("asset", b["asset_id"])
-        if not valid(asset) or b["grant"] != asset["revision"]:
+        if not allowed(store, b):
             reason = "Check media permissions"
         elif b["index"] != i or news.key(segment["content"]) != b["text_hash"]:
             reason = "Narration changed"
@@ -471,10 +523,11 @@ def check_files(project, store, state, segments, settings, *, originals=False):
     for i, b in active(state).items():
         if not any(s["index"] == i for s in segments):
             continue
-        if originals and b["source_hash"] not in verified:
-            if digest(store.original(b["asset_id"])) != b["source_hash"]:
-                raise ValueError(f"Original media for segment {i} changed. Import it again.")
-            verified.add(b["source_hash"])
+        for part in sources(b):
+            if originals and part["source_hash"] not in verified:
+                if digest(store.original(part["asset_id"])) != part["source_hash"]:
+                    raise ValueError(f"Original media for segment {i} changed. Import it again.")
+                verified.add(part["source_hash"])
         paths = takes.placed(project, i, takes.STILLS + takes.VIDEOS)
         if len(paths) != 1 or digest(paths[0]) != b["sha256"]:
             raise ValueError(f"Segment {i} media changed. Apply it again.")

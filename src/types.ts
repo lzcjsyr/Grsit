@@ -81,6 +81,7 @@ export interface Brief {
   title: string; angle: string; audience: string; style: string; query: string; created: number; sources: Article[];
 }
 export interface MediaBinding {
+  shots?: {name: string; url: string; in_ms: number; out_ms: number; credit: string; license: string; license_url: string}[];
   card_source?: string; captured?: string; author?: string; license?: string;
   asset_id: string; name: string; kind: string; role: string; url: string; in_ms: number; out_ms: number; credit: string;
 }
@@ -160,6 +161,7 @@ export interface AutoRunStep {
   note: string;
 }
 export interface AutoRunOptions {
+  footage?: {source:"library"|"commons"|"youtube"|"links"; replace?:boolean; approved?:boolean; links?:{id:string;start:number}[]};
   /** "missing": make missing and outdated outputs, keeping finished work. "all": make everything again. */
   scope: "missing" | "all";
   refresh_summary: boolean;
@@ -167,6 +169,7 @@ export interface AutoRunOptions {
 }
 /** Automatic production: Segments through Covers, one step after another, in the background. */
 export interface AutoRun {
+  footage?: {total: number; completed: number; shots: number; cards: number; found: number; warning: string};
   id: string;
   project: string;
   status: "running" | "stopping" | "succeeded" | "failed" | "stopped";
@@ -181,6 +184,7 @@ export interface AutoRun {
 }
 /** What a run would do now. Counts are absent for a step that follows new segments (`after`). */
 export interface AutoPlanStep {
+  footage?: boolean;
   step: Stage;
   run: boolean;
   /** Not part of this run (covers can be left out). */

@@ -330,7 +330,8 @@ class Desk:
         narration = segment["content"].casefold() if segment else ""
         brief = d["state"].get("brief", {})
         topic = (brief.get("title", "") + " " + brief.get("query", "")).casefold()
-        linked = {v["asset_id"] for v in d["state"].get("media_bindings", {}).values()}
+        linked = {part["asset_id"] for v in d["state"].get("media_bindings", {}).values()
+                  for part in media.sources(v)}
         assets = self.store.items("asset")
         for a in assets:
             a["linked"] = a["id"] in linked

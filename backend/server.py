@@ -1273,8 +1273,7 @@ class Studio:
                 raise Conflict("Release the library visual before switching versions.")
             binding = state.get("media_bindings", {}).get(take)
             if binding:
-                item = self.news.store.get("asset", binding["asset_id"])
-                if not media_catalog.valid(item) or item["revision"] != binding["grant"]:
+                if not media_catalog.allowed(self.news.store, binding):
                     raise Conflict("Check media permissions in the library.")
                 binding["previous"] = state["takes"].get(str(index))
                 media_catalog.select_and_commit(self, p, state, index, take, binding)

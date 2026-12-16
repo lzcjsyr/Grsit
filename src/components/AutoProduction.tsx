@@ -13,6 +13,7 @@ import { SegmentationControls, VoiceFields } from "./StepControls";
 import { SavedVoiceSelect } from "./VoiceSource";
 import VisualImageControls from "./VisualImageControls";
 import AssemblySetup from "./AssemblySetup";
+import AutoFootage from "./AutoFootage";
 import CoverSetup from "./CoverSetup";
 import { coverText } from "../workflow";
 import { styleLabels } from "./AssemblyEditing";
@@ -123,6 +124,10 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
   const { t, locale } = useI18n();
   const running = Boolean(run && ["running", "stopping"].includes(run.status));
   const [options, setOptions] = useState<AutoRunOptions>({ scope: "missing", refresh_summary: false, covers: true });
+  useEffect(() => {
+    if (running) setOptions(previous => previous.footage?.approved
+      ? {...previous, footage: {...previous.footage, approved:false}} : previous);
+  }, [running]);
   const [plan, setPlan] = useState<AutoPlan | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
@@ -137,11 +142,23 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
     let cancelled = false;
     const timer = setTimeout(() => {
       api<AutoPlan>(projectRoute(detail.id) + "/autorun-plan", options)
-        .then((next) => { if (!cancelled) setPlan(next); })
+        .then((next) => {
+          if (cancelled) return;
+          if (options.footage && !next.steps.some(s => s.step==="4" && s.footage)) {
+            setPlan({...next,blocked:"Finish running jobs, then restart the Grist service to use the new features."});
+          } else setPlan(next);
+        })
         .catch((error) => { if (!cancelled) onError(String(error)); });
     }, 150);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [detail.id, detail.revision, options.scope, options.refresh_summary, options.covers, running]);
+  }, [detail.id, detail.revision, options, running]);
+
+  const footage = running ? run?.options.footage : options.footage;
+  const footageStatus = run?.footage;
+  const progressText = footageStatus && (run?.options.footage?.source === "library" ? "" :
+    t("{count} online videos available", {count:footageStatus.found}) + " · ") + t("{done}/{total} segments · {shots} shots · {cards} narration cards", {
+    done:footageStatus.completed, total:footageStatus.total, shots:footageStatus.shots, cards:footageStatus.cards,
+  });
 
   const set = (section: string) => (patch: Record<string, unknown>) => onSettings(section, patch);
   const value = (section: string, key: string, fallback = "") => String(settings[section]?.[key] ?? fallback);
@@ -157,12 +174,14 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
   const textOf = (step: Stage) => {
     const live = running ? entry(step) : undefined;
     if (live?.status === "running") {
+      if (step==="4" && footage && !run?.job) return progressText || t("Finding matching videos…");
       const job = jobs.find((j) => j.id === run?.job);
       return job?.log.at(-1) ? t(job.log.at(-1)!) : t("Starting…");
     }
     if (live && live.status !== "pending") return t(autoStatus[live.status]);
     if (live) return t("Waiting for the steps before it");
-    return planText(t, planned(step), plan?.segments ?? detail.segments.length, settings, options.scope === "all");
+    return planText(t, planned(step), plan?.segments ?? detail.segments.length,
+      footage ? {...settings, step5:{...settings.step5, assembly_method:"standard"}} : settings, options.scope === "all");
   };
   // How the last run left a step, while that still applies: the step still has work, or is still marked outdated.
   const failure = (step: Stage) => {
@@ -180,9 +199,9 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
   const opening = settings.global?.opening_quote !== false;
   const quote = String(detail.raw.golden_quotes?.[0] || "").trim();
   const motionCount = detail.segments.filter((s) => s.visualizer === "hf").length;
-  const assemblyAgent = value("step5", "assembly_method") === "agent";
+  const assemblyAgent = !footage && value("step5", "assembly_method") === "agent";
   const coverAgent = value("step6", "cover_method") === "agent";
-  const agentSteps = [motionCount ? t("Motion clips") + " · " + agentNames[selectedAgent(settings, "4")] : "", assemblyAgent ? t("Assembly") + " · " + agentNames[selectedAgent(settings, "5")] : "", coverAgent && options.covers ? t("Covers") + " · " + agentNames[selectedAgent(settings, "6")] : ""].filter(Boolean);
+  const agentSteps = [motionCount && !footage ? t("Motion clips") + " · " + agentNames[selectedAgent(settings, "4")] : "", assemblyAgent ? t("Assembly") + " · " + agentNames[selectedAgent(settings, "5")] : "", coverAgent && options.covers ? t("Covers") + " · " + agentNames[selectedAgent(settings, "6")] : ""].filter(Boolean);
   const manuscriptReady = detail.ready["1"] && !!String(detail.raw.content || "").trim() && !detail.state.stale["1"];
   const startProblem = locked ? lockReason : plan?.blocked || (!manuscriptReady
     ? "Write and save the manuscript before automatic production."
@@ -198,7 +217,11 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
 
   return <div className="auto-production">
     <div className="auto-steps">
-      <p className="auto-intro">{t("Check the plan, then start. Expand a step to adjust its settings. Changes are saved automatically.")}</p>
+      <p className="auto-intro">{t("Footage choices apply to this run. Expand each step to edit saved settings.")}</p>
+      <AutoFootage key={detail.id} value={footage} disabled={locked || running} onChange={next=>{
+        setPlan(null);
+        setOptions({...options,footage:next,refresh_summary:next ? false : options.refresh_summary});
+      }}/>
 
       <StepCard number="2" name="Segments" icon={ListVideo} state={stateOf("2")} plan={textOf("2")} error={failure("2")} note={noteOf("2")}
         summary={t(splitNames[value("step2", "split_mode", "manual")] || "One segment per line")} onOpen={() => onOpenStep("2")}>
@@ -218,7 +241,9 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
       </StepCard>
 
       <StepCard number="4" name="Visuals" icon={Image} state={stateOf("4")} plan={textOf("4")} error={failure("4")} note={noteOf("4")}
-        summary={[styleLabel ? t(styleLabel) : "", value("step4", "image_model")].filter(Boolean).join(" · ")} onOpen={() => onOpenStep("4")}>
+        summary={footage ? t("Automatic footage · narration only") : [styleLabel ? t(styleLabel) : "", value("step4", "image_model")].filter(Boolean).join(" · ")} onOpen={() => onOpenStep("4")}>
+        {footage && <p className="small-muted">{t("Image settings below apply only to the opening background in this run.")}</p>}
+        {(!footage || opening) && <>
         <div className="auto-subhead">{t("Content summary")}
           <span className={`auto-pill${detail.state.summary_stale ? " warn" : summaryText ? " ok" : ""}`}>
             {t(!summaryText ? "Written first" : detail.state.summary_stale ? "Outdated" : "Current")}</span></div>
@@ -240,7 +265,8 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
           </label>
         </div>
         <VisualImageControls settings={settings.step4 || {}} library={bootstrap?.library} disabled={locked} onChange={set("step4")} onEdit={onLibrary} />
-        {motionCount > 0 && <>
+        </>}
+        {!footage && motionCount > 0 && <>
           <div className="auto-subhead">{t("Motion clips")}</div>
           <p className="small-muted">{t("{count} segments use motion. {agent} designs each clip, then Grist renders it.", { count: motionCount, agent: agentNames[selectedAgent(settings, "4")] })}</p>
           <div className="form-grid">
@@ -257,7 +283,7 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
         summary={[t(assemblyAgent ? "Agent editing" : "Standard assembly"), value("step5", "video_size", "1280x720").replace(/x/i, " × "),
           `${Number(settings.step5?.narration_speed_factor ?? 1).toFixed(2)}×`].join(" · ")} onOpen={() => onOpenStep("5")}>
         <div className="cover-methods assembly-methods" role="group" aria-label={t("Assembly method")}>
-          {(["standard", "agent"] as const).map((method) => <button type="button" key={method} disabled={locked}
+          {(["standard", "agent"] as const).map((method) => <button type="button" key={method} disabled={locked || !!footage}
             className={`cover-method${assemblyAgent === (method === "agent") ? " selected" : ""}`} aria-pressed={assemblyAgent === (method === "agent")}
             onClick={() => onSettings("step5", { assembly_method: method })}>
             {method === "agent" ? <TerminalSquare size={18} /> : <Film size={18} />}
@@ -342,7 +368,7 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
                 <small>{t(scope === "missing" ? "Keeps finished recordings, pictures, videos and covers." : "Splits the manuscript again and remakes every step. Revision history keeps the current outputs.")}</small></span>
             </label>)}
           </fieldset>
-          {options.scope === "missing" && summaryText && detail.state.summary_stale && <label className="checkbox checkbox-hinted">
+          {!footage && options.scope === "missing" && summaryText && detail.state.summary_stale && <label className="checkbox checkbox-hinted">
             <input type="checkbox" checked={options.refresh_summary} onChange={(e) => setOptions({ ...options, refresh_summary: e.target.checked })} />
             <span>{t("Rewrite the outdated content summary")}<small>{t("Every visual is then made again to follow it.")}</small></span>
           </label>}
@@ -390,6 +416,8 @@ export default function AutoProduction({ detail, bootstrap, settings, run, jobs,
         {startProblem ? <p className="auto-start-hint" role="status">{t(startProblem)}</p>
           : <p className="small-muted">{t("Runs in the background. You can open other projects meanwhile; this project's pages stay locked until it ends.")}</p>}
         {run && <div className={`auto-last ${run.status}`} role="status">
+          {progressText && <span>{progressText}</span>}
+          {footageStatus?.warning && <span>{t(footageStatus.warning)}</span>}
           <strong>{t(run.status === "succeeded" ? "Last run finished" : run.status === "stopped" ? "Last run was stopped" : "Last run failed")}</strong>
           <span>{run.ended ? t("{time} · {minutes} min", { time: new Date(run.ended * 1000).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }), minutes: minutes(run.ended - run.started) }) : ""}</span>
           {run.status !== "succeeded" && (() => {
