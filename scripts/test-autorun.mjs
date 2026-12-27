@@ -8,6 +8,13 @@ const en = (key, values) => translate("en", key, values);
 const zh = (key, values) => translate("zh-CN", key, values);
 const plan = (steps) => ({ blocked: null, segments: 4, steps });
 
+test("automatic footage needs no image or summary provider unless making an opening", () => {
+  const step = {step:"4",run:true,after:["2","3"],footage:true};
+  assert.deepEqual(autoNeeds(plan([step])), []);
+  assert.deepEqual(autoNeeds(plan([{...step,opening:true}])), ["images","direction"]);
+  assert.equal(planText(zh,step,3,{}), "自动找素材，按配音时长混剪");
+});
+
 test("CodeBuddy Code is selectable as the project default or a step override", () => {
   assert.equal(agentNames.codebuddy, "CodeBuddy Code");
   assert.equal(selectedAgent({ agents: { default: "codebuddy" } }, "4"), "codebuddy");

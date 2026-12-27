@@ -524,6 +524,8 @@ def render_clips(
 
     raw_workers = workers if workers is not None else manifest.get('workers', DEFAULT_WORKERS)
     pool_size = max(1, min(MAX_WORKERS, int(raw_workers or DEFAULT_WORKERS), len(chosen)))
+    if any(clips[idx].get('html') for idx in chosen):
+        prepare_assets(work)
 
     results: dict[int, Path] = {}
     run_stats: dict[int, dict] = {}

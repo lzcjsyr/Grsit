@@ -33,6 +33,7 @@ export function planText(t: Translate, plan: AutoPlanStep | undefined, segments:
     }
     case "4": {
       if (!plan.run) return t("Up to date · every visual is current");
+      if (plan.footage) return t("Find footage and cut it to the narration");
       if (plan.after) return t(fresh ? "Make a picture for every segment" : "Make pictures for new and changed segments");
       const items = [];
       if (plan.images) items.push(plan.images === 1 ? t("1 image") : t("{count} images", { count: plan.images }));
@@ -70,8 +71,8 @@ export function autoNeeds(plan: AutoPlan | null, { summary = false } = {}): Need
   if (visuals?.run) {
     // After new segments, which kinds of visuals are needed is decided by them.
     const after = Boolean(visuals.after);
-    if (after || visuals.images || visuals.opening) needs.push("images");
-    if (visuals.summary || (after && !summary)) needs.push("direction");
+    if (visuals.opening || (!visuals.footage && (after || visuals.images))) needs.push("images");
+    if (visuals.summary || (after && !summary && (!visuals.footage || visuals.opening))) needs.push("direction");
   }
   if (runs("6")) needs.push("covers");
   return needs;

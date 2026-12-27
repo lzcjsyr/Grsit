@@ -52,7 +52,8 @@ def copy_file_cow(src, dst, *, follow_symlinks=True):
 
 def subprocess_env():
     env = os.environ.copy()
-    env['PATH'] = os.pathsep.join([env.get('PATH', ''), '/opt/homebrew/bin', '/usr/local/bin'])
+    if os.name != 'nt':
+        env['PATH'] = os.pathsep.join([env.get('PATH', ''), '/opt/homebrew/bin', '/usr/local/bin'])
     return env
 
 
@@ -83,6 +84,22 @@ def browser_path():
         if candidate and Path(candidate).is_file():
             return str(Path(candidate).resolve())
     raise RuntimeError('Chrome is unavailable. Set AIGC_BROWSER_PATH to a Chrome/Chromium executable.')
+
+
+def _copy_if_needed(src, dst):
+    """Copy a vendored asset only when missing or changed, avoiding concurrent Windows file locks."""
+    src_path, dst_path = Path(src), Path(dst)
+    try:
+        if dst_path.is_file() and dst_path.stat().st_size == src_path.stat().st_size:
+            return str(dst_path)
+    except OSError:
+        pass
+    try:
+        return copy_file_cow(src, dst)
+    except PermissionError:
+        if dst_path.is_file():
+            return str(dst_path)
+        raise
 
 
 def _vendor_source_stamp(modules: Path) -> dict:
@@ -124,10 +141,10 @@ def prepare_assets(work):
     if _vendor_is_current(work, expected):
         return
     vendor = work / 'vendor'
-    shutil.copytree(modules / 'three/build', vendor / 'three/build', dirs_exist_ok=True, copy_function=copy_file_cow)
-    shutil.copytree(modules / 'three/examples/jsm', vendor / 'three/examples/jsm', dirs_exist_ok=True, copy_function=copy_file_cow)
+    shutil.copytree(modules / 'three/build', vendor / 'three/build', dirs_exist_ok=True, copy_function=_copy_if_needed)
+    shutil.copytree(modules / 'three/examples/jsm', vendor / 'three/examples/jsm', dirs_exist_ok=True, copy_function=_copy_if_needed)
     vendor.mkdir(exist_ok=True)
-    copy_file_cow(modules / 'gsap/dist/gsap.min.js', vendor / 'gsap.min.js')
+    _copy_if_needed(modules / 'gsap/dist/gsap.min.js', vendor / 'gsap.min.js')
     tmp = vendor / f'.vendor_stamp.{os.getpid()}.tmp'
     try:
         tmp.write_text(json.dumps(expected, sort_keys=True), encoding='utf-8')

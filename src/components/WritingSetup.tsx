@@ -8,7 +8,8 @@ import { libraryChoices } from "../library";
 import type { Bootstrap } from "../types";
 import type { WritingOptions } from "../writing";
 
-export default function WritingSetup({ value, bootstrap, disabled, pending, onChange, onSave, onEditSkill }: {
+export default function WritingSetup({ hasBrief, value, bootstrap, disabled, pending, onChange, onSave, onEditSkill }: {
+  hasBrief: boolean;
   value: WritingOptions;
   bootstrap: Bootstrap | null;
   disabled: boolean;
@@ -21,10 +22,10 @@ export default function WritingSetup({ value, bootstrap, disabled, pending, onCh
   const { t } = useI18n();
   const skills = libraryChoices(bootstrap?.library, "writing_skills");
   const change = <K extends keyof WritingOptions>(key: K, next: WritingOptions[K]) => onChange({ ...value, [key]: next });
-  const [collapsed, toggle] = useCollapsed("writing-setup");
+  const [collapsed, toggle] = useCollapsed("writing-setup", true);
   const skill = skills.find((s) => s.id === value.agent_skill);
   const summary = [
-    t(value.mode === "source" ? "Write from a document" : "Write directly with Agent"),
+    value.mode === "source" ? value.source || t("Write from a document") : t(hasBrief ? "Write from brief" : "Write directly with Agent"),
     value.agent_skill ? (skill ? t(skill.label) : value.agent_skill) : t("No skill"),
   ].join(" · ");
   return <section className={"writing-setup" + (collapsed ? " collapsed" : "")} aria-label={t("Writing setup")}>
@@ -45,7 +46,7 @@ export default function WritingSetup({ value, bootstrap, disabled, pending, onCh
         <FileText size={17} /><span><strong>{t("Write from a document")}</strong><small>{t("Use a manuscript, book, or source folder")}</small></span>
       </button>
       <button type="button" aria-pressed={value.mode === "direct"} disabled={disabled} onClick={() => change("mode", "direct")}>
-        <TerminalSquare size={17} /><span><strong>{t("Write directly with Agent")}</strong><small>{t("Give your topic and instructions in the terminal")}</small></span>
+        <TerminalSquare size={17} /><span><strong>{t("Write directly with Agent")}</strong><small>{t(hasBrief ? "Topic and sources are attached" : "Give your topic and instructions in the terminal")}</small></span>
       </button>
     </div>
     {value.mode === "source" ? <label className="field writing-source">
@@ -63,7 +64,7 @@ export default function WritingSetup({ value, bootstrap, disabled, pending, onCh
           }}><FolderOpen size={14} />{t("Choose folder")}</button>
         </>}
       </div>
-    </label> : <p className="small-muted writing-mode-description">{t("No source document is required. Agent will wait for your writing instructions in the terminal.")}</p>}
+    </label> : <p className="small-muted writing-mode-description">{t(hasBrief ? "The confirmed topic and sources are ready. Activate Agent to start writing from the brief." : "No source document is required. Agent will wait for your writing instructions in the terminal.")}</p>}
     <div className="writing-skill-row">
       <label className="field">
         <span>{t("Writing skill")}</span>

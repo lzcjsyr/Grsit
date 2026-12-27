@@ -39,6 +39,20 @@ struct Manifest {
     path: Vec<String>,
 }
 
+/// Strip Windows `\\?\` verbatim prefixes before passing paths to Node.js, Chrome, Python, or CLIs.
+pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str() {
+        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Everything the app ships and the folders it keeps user data in. Every child
 /// process gets the same environment, so production never depends on what is
 /// installed on the computer.
@@ -85,6 +99,9 @@ impl Installation {
 
     /// The installation staged in `resources` (backend, engine, runtime), keeping user data in `data`.
     pub(crate) fn new(resources: &Path, data: PathBuf, workspace: PathBuf) -> Result<Self, String> {
+        let resources = strip_verbatim(resources);
+        let data = strip_verbatim(&data);
+        let workspace = strip_verbatim(&workspace);
         let runtime = resources.join("runtime");
         let manifest: Manifest = std::fs::read(runtime.join("manifest.json"))
             .ok()

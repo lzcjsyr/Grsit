@@ -99,6 +99,7 @@ class VideoComposer:
                      image_size: str = "1280x720",
                      opening_quote: bool = True,
                      project_root: Optional[str] = None,
+                     managed_media: Optional[Dict[str, Any]] = None,
                      backend: Optional[str] = None,
                      cancel_event: Any = None) -> str:
         """
@@ -142,6 +143,7 @@ class VideoComposer:
                     image_size=image_size,
                     opening_quote=opening_quote,
                     project_root=project_root,
+                    managed_media=managed_media,
                     panel_options=three_by_four_panel_options(),
                     cancel_event=cancel_event,
                 )
@@ -213,6 +215,7 @@ class VideoComposer:
                     narration_speed_factor,
                     temp_audio_paths,
                     image_zoom_in_ratio,
+                    managed_media,
                 )
 
                 # 连接所有视频片段
@@ -851,7 +854,7 @@ class VideoComposer:
     def _create_main_segments(self, image_paths: List[str], audio_paths: List[str], 
                             video_clips: List, audio_clips: List, target_size: Tuple[int, int],
                             narration_speed_factor: float, temp_audio_paths: List[str],
-                            image_zoom_in_ratio: float = 1.0):
+                            image_zoom_in_ratio: float = 1.0, managed_media=None):
         """创建主要视频片段（支持图片和视频混合）"""
         
         # 1. 并行处理音频变速
@@ -897,14 +900,23 @@ class VideoComposer:
             # print(f"正在组装第{i+1}段素材...") # 减少日志输出
 
             audio_clip = AudioFileClip(processed_audio_path)
+            bound = (managed_media or {}).get(str(i + 1))
             
             if self._is_video_file(media_path):
                 # 视频素材处理
-                video_clip = self._create_video_segment(media_path, audio_clip, target_size)
+                if bound:
+                    original = VideoFileClip(media_path, audio=False)
+                    if abs(original.duration - audio_clip.duration) > .05 or tuple(original.size) != tuple(target_size):
+                        original.close()
+                        raise ValueError(f"Segment {i+1} changed. Review the original clip in Visuals.")
+                    # The library has already made a frame-accurate cut. Never retime it.
+                    video_clip = original.with_duration(audio_clip.duration).with_audio(audio_clip)
+                else:
+                    video_clip = self._create_video_segment(media_path, audio_clip, target_size)
             else:
                 zoom_ratio = (
                     image_zoom_in_ratio
-                    if i != last_static_image_index
+                    if i != last_static_image_index and not bound
                     else 1.0
                 )
                 image_clip = self._create_image_material_clip(

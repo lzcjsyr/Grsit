@@ -3576,10 +3576,10 @@ code {
   width: 1120px;
 }
 .library-modal {
-  height: min(780px, 90vh);
+  height: min(780px, calc(100vh - 72px));
 }
 .settings-modal.with-library {
-  height: min(900px, 90vh);
+  height: min(860px, calc(100vh - 72px));
 }
 .history-modal {
   width: 650px;
@@ -3590,6 +3590,7 @@ code {
   justify-content: space-between;
   padding: 16px 16px 16px 22px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 .modal-heading h2 {
   font-size: 16px;
@@ -3601,6 +3602,8 @@ code {
   padding: 20px 22px;
   overflow: auto;
   font-size: var(--fs-m);
+  flex: 1;
+  min-height: 0;
 }
 .modal-content > .muted {
   line-height: 1.75;
@@ -3628,6 +3631,7 @@ code {
   padding: 14px 22px;
   border-top: 1px solid var(--line);
   background: var(--bg-1);
+  flex-shrink: 0;
 }
 .project-destination {
   display: flex;
@@ -3798,6 +3802,7 @@ code {
   gap: 22px;
   padding: 0 22px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 .settings-tabs button {
   padding: 12px 0 11px;
@@ -4054,6 +4059,7 @@ code {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 .library-panel {
   display: flex;
@@ -4093,6 +4099,7 @@ code {
   font-size: var(--fs-s);
   line-height: 1.65;
   border-bottom: 1px solid var(--warn-line);
+  flex-shrink: 0;
 }
 .library-layout {
   display: grid;
@@ -4100,10 +4107,12 @@ code {
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 .library-groups,
 .library-items {
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
   border-right: 1px solid var(--line);
@@ -4177,6 +4186,7 @@ code {
 .library-editor {
   padding: 18px 20px;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
   background: var(--bg-2);
@@ -4209,12 +4219,13 @@ code {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-height: 0;
 }
 .library-text textarea {
   width: 100%;
   flex: 1;
-  min-height: 280px;
-  resize: vertical;
+  min-height: 0;
+  resize: none;
   font-family: var(--font-mono), "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: var(--fs-s);
   line-height: 1.85;

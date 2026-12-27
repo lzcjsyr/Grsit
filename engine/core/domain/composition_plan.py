@@ -255,6 +255,7 @@ def build_composition_plan(
     audio_ducking_strength: float,
     audio_ducking_smooth_seconds: float,
     temp_audio_paths: List[str],
+    managed_media: Optional[Mapping[str, Any]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> CompositionPlan:
     """Plan the full audio-driven composition timeline before touching any pixels."""
@@ -353,13 +354,20 @@ def build_composition_plan(
         sf = round(cum_sec * fps)
         ef = round((cum_sec + dur) * fps)
         kind = "video" if is_video_path(media_path) else "image"
+        bound = (managed_media or {}).get(str(i + 1))
         src_dur = 0.0
         src_cs = None
         if kind == "video":
             info = probe_media_info(media_path, count_packets=False)
             src_dur = float(info["video_duration"])
             src_cs = info.get("color_space")
-        seg_zoom = (zoom_ratio if i != last_static_idx else 1.0) if kind == "image" else 1.0
+            if bound and (
+                abs(src_dur - dur) > 0.05
+                or (int(info.get("width", 0)), int(info.get("height", 0))) != (width, height)
+            ):
+                raise ValueError(f"Segment {i+1} changed. Review the original clip in Visuals.")
+        seg_align_mode = "crop" if (kind == "video" and bound) else long_video_mode
+        seg_zoom = (zoom_ratio if i != last_static_idx and not bound else 1.0) if kind == "image" else 1.0
         segments.append(
             SegmentPlan(
                 index=seg_seq,
@@ -372,7 +380,7 @@ def build_composition_plan(
                 start_frame=sf,
                 end_frame=ef,
                 zoom_ratio=seg_zoom,
-                video_align_mode=long_video_mode,
+                video_align_mode=seg_align_mode,
                 source_duration=src_dur,
                 source_color_space=src_cs,
                 media_fingerprint=file_fingerprint(media_path),

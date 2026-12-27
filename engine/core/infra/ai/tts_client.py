@@ -6,6 +6,7 @@ import base64
 import struct
 
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
@@ -255,14 +256,95 @@ def _request_bytedance_tts_pcm(
         session.close()
 
 
-TIMED_RESOURCES = {"seed-tts-2.0", "seed-icl-2.0"}
+def _request_bytedance_tts3_pcm(
+    *,
+    api_key: str,
+    text: str,
+    voice: str,
+    model: str = "",
+    speech_rate: int = 0,
+    loudness_rate: int = 0,
+    emotion: str = "neutral",
+    subtitles: bool = True,
+) -> Tuple[bytes, List[Dict[str, Any]]]:
+    """调用火山引擎语音合成大模型 3.0（HTTP 单向流式接口），返回 48kHz PCM 与字级时间戳。"""
+    url = f"https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{quote(voice, safe='')}/streaming"
+    headers = {
+        "X-Api-Key": api_key,
+        "Content-Type": "application/json",
+    }
+    speed = round(max(0.5, min(2.0, 1.0 + speech_rate / 100.0)), 3)
+    volume = round(max(0.5, min(2.0, 1.0 + loudness_rate / 100.0)), 3)
+    voice_settings: Dict[str, Any] = {"speed": speed, "volume": volume}
+    if emotion and emotion.lower() != "neutral":
+        emotion_hints = {"happy": "开心愉悦", "sad": "悲伤低沉"}
+        voice_settings["instructions"] = [emotion_hints.get(emotion.lower(), emotion)]
+    model_id = model if model.startswith("doubao-seed-tts-3") else "doubao-seed-tts-3.0"
+    payload: Dict[str, Any] = {
+        "text": text,
+        "model_id": model_id,
+        "output_format": {"format": "pcm", "sample_rate": 48000},
+        "voice_settings": voice_settings,
+        "enable_subtitle": bool(subtitles),
+        "silence_duration": 0,
+    }
+
+    session = requests.Session()
+    response = None
+    try:
+        response = session.post(url, headers=headers, json=payload, stream=True, timeout=60)
+        if response.status_code != 200:
+            error_text = response.text
+            logger.error(f"TTS 3.0 API请求失败 - 状态码: {response.status_code}, 错误: {error_text}")
+            raise APIError(
+                f"TTS API请求失败（{response.status_code}）: {error_text}",
+                retryable=response.status_code in (408, 429) or response.status_code >= 500,
+            )
+
+        audio_data = bytearray()
+        sentences: List[Dict[str, Any]] = []
+        for chunk in response.iter_lines(decode_unicode=True):
+            if not chunk:
+                continue
+            try:
+                data = json.loads(chunk)
+            except json.JSONDecodeError:
+                logger.warning(f"无法解析 TTS 3.0 响应数据: {chunk[:100]}")
+                continue
+
+            event = data.get("event")
+            if event == "audio" and data.get("audio"):
+                audio_data.extend(base64.b64decode(data["audio"]))
+            elif isinstance(data.get("words"), list) and data["words"]:
+                sentence_text = data.get("text") or "".join(str(w.get("word", "")) for w in data["words"])
+                sentences.append({"text": sentence_text, "words": data["words"]})
+            elif event == "final":
+                break
+            elif event == "error":
+                err = data.get("error")
+                error_msg = err.get("message", str(err)) if isinstance(err, dict) else str(err or data)
+                logger.error(f"TTS 3.0 API返回错误: {error_msg}")
+                raise APIError(f"TTS API错误: {error_msg}")
+
+        if not audio_data:
+            raise APIError("未接收到音频数据")
+        return bytes(audio_data), sentences
+    finally:
+        if response is not None:
+            response.close()
+        session.close()
 
 
-def resource_for_voice(voice: str, configured: str) -> str:
+TIMED_RESOURCES = {"seed-tts-2.0", "seed-tts-3.0", "seed-icl-2.0"}
+
+
+def resource_for_voice(voice: str, configured: str, model: str = "") -> str:
     """音色所属的资源 ID。音色与资源不匹配时火山会拒绝（code=55000000），因此按音色类型选择。"""
-    voice, configured = (voice or "").strip(), (configured or "").strip()
+    voice, configured, model = (voice or "").strip(), (configured or "").strip(), (model or "").strip()
     if voice.startswith("S_"):  # 声音复刻音色
         return configured if configured.startswith("seed-icl") else "seed-icl-2.0"
+    if "_v3_uranus_" in voice or model in {"seed-tts-3.0", "doubao-seed-tts-3.0"}:  # 语音合成 3.0 音色
+        return "seed-tts-3.0"
     if "_uranus_" in voice or voice.startswith("saturn_"):  # 语音合成 2.0 音色
         return "seed-tts-2.0"
     if voice.endswith(("_moon_bigtts", "_mars_bigtts")):  # 语音合成 1.0 音色
@@ -310,10 +392,12 @@ def text_to_audio_bytedance(
     voice = (voice or "").strip()
     if not voice:
         raise APIError("未设置配音音色，请在设置中填写音色 ID", retryable=False)
-    RESOURCE_ID = resource_for_voice(voice, config.RESOURCE_ID)
+    MODEL = str(model or getattr(config, "TTS_MODEL", "") or "").strip()
+    RESOURCE_ID = resource_for_voice(voice, config.RESOURCE_ID, MODEL)
     if RESOURCE_ID != config.RESOURCE_ID:
         logger.info(f"音色 {voice} 属于资源 {RESOURCE_ID}，已替换配置的 {config.RESOURCE_ID}")
-    MODEL = str(model or getattr(config, "TTS_MODEL", "") or "").strip()
+    if RESOURCE_ID == "seed-tts-3.0" and (MODEL == "seed-tts-3.0" or MODEL.startswith("seed-tts-2.0")):
+        MODEL = ""
 
     # ============ 2. 参数验证和规范化 ============
     speech_rate = max(-50, min(100, int(speech_rate or 0)))
@@ -329,19 +413,31 @@ def text_to_audio_bytedance(
 
     try:
         # ============ 3. 请求TTS API，获取PCM ============
-        # 字级时间戳只有语音合成 2.0 和声音复刻 2.0 的音色支持。
-        audio_data, sentences = _request_bytedance_tts_pcm(
-            api_key=api_key,
-            resource_id=RESOURCE_ID,
-            text=text,
-            voice=voice,
-            model=MODEL,
-            speech_rate=speech_rate,
-            loudness_rate=loudness_rate,
-            emotion=emotion,
-            emotion_scale=emotion_scale,
-            subtitles=RESOURCE_ID in TIMED_RESOURCES,
-        )
+        # 字级时间戳只有语音合成 2.0/3.0 和声音复刻 2.0 的音色支持。
+        if RESOURCE_ID == "seed-tts-3.0":
+            audio_data, sentences = _request_bytedance_tts3_pcm(
+                api_key=api_key,
+                text=text,
+                voice=voice,
+                model=MODEL,
+                speech_rate=speech_rate,
+                loudness_rate=loudness_rate,
+                emotion=emotion,
+                subtitles=True,
+            )
+        else:
+            audio_data, sentences = _request_bytedance_tts_pcm(
+                api_key=api_key,
+                resource_id=RESOURCE_ID,
+                text=text,
+                voice=voice,
+                model=MODEL,
+                speech_rate=speech_rate,
+                loudness_rate=loudness_rate,
+                emotion=emotion,
+                emotion_scale=emotion_scale,
+                subtitles=RESOURCE_ID in TIMED_RESOURCES,
+            )
 
         # ============ 4. 本地静音切除（记下保留的区间，时间戳跟着换算） ============
         original_size = len(audio_data)

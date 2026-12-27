@@ -24,7 +24,8 @@ const SERVICE: &str = "app.grist.desktop.provider-keys";
 /// Where builds named Book2Video Studio and Stuff 2 Video kept the keys.
 #[cfg(not(debug_assertions))]
 const LEGACY_SERVICE: &str = "com.book2video.studio.provider-keys";
-pub const PROVIDERS: [&str; 6] = [
+pub const PROVIDERS: [&str; 7] = [
+    "YOUTUBE_API_KEY",
     "DEEPSEEK_API_KEY",
     "MIMO_API_KEY",
     "SILICONFLOW_KEY",
@@ -276,6 +277,7 @@ mod tests {
         assert!(!json.contains("test-only-secret"));
         assert!(json.contains("\"DEEPSEEK_API_KEY\":true"));
         assert!(json.contains("\"MIMO_API_KEY\":false"));
+        assert!(json.contains("\"YOUTUBE_API_KEY\":false"));
     }
 
     #[test]

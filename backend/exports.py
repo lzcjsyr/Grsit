@@ -4,7 +4,7 @@ import os
 import shutil
 import uuid
 
-NAMES = {'final_video.mp4', 'final_video_3x4.mp4', 'final_video.srt', 'final_video.qa.json'}
+NAMES = {'final_video.mp4', 'final_video_3x4.mp4', 'final_video.srt', 'final_video.qa.json', 'final_video.sources.json'}
 
 
 def record(path, value):

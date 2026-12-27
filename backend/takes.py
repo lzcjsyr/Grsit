@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-STILLS = [".png", ".jpg", ".jpeg"]
+STILLS = [".png", ".jpg", ".jpeg", ".webp"]
 VIDEOS = [".mp4", ".mov", ".webm"]
 ROOT = "images/takes"
 BACKGROUND = "images/opening_bg.png"
@@ -98,11 +98,11 @@ def motion(p: Path, work: Path) -> dict:
     try:progress=json.loads((work/'render-status.json').read_text())
     except (OSError,ValueError):progress=None
     # Keyframes and renders made before the latest composition edit are outdated (1 s for coarse clocks).
-    return {"progress":progress,"composition": str(html.relative_to(p)) if composed else None, "composed": composed,
-            "folder": str(work.relative_to(p)),
-            "keyframes": [str(f.relative_to(p)) for f in frames],
+    return {"progress":progress,"composition": html.relative_to(p).as_posix() if composed else None, "composed": composed,
+            "folder": work.relative_to(p).as_posix(),
+            "keyframes": [f.relative_to(p).as_posix() for f in frames],
             "keyframes_current": bool(frames) and composed is not None and min(f.stat().st_mtime for f in frames) >= composed - 1,
-            "video": str(video.relative_to(p)) if video else None,
+            "video": video.relative_to(p).as_posix() if video else None,
             "video_current": verified if verified is not None else bool(video) and (composed is None or video.stat().st_mtime >= composed - 1)}
 
 
@@ -134,11 +134,11 @@ def poster(work: Path, video: Path | None) -> Path | None:
 def describe(p: Path, take: dict) -> dict:
     created = made(take["id"])
     if take["kind"] in {"still", "background"}:
-        path = str(take["file"].relative_to(p))
+        path = take["file"].relative_to(p).as_posix()
         return {"id": take["id"], "kind": take["kind"], "created": created, "path": path, "poster": path}
     info = motion(p, take["dir"])
     frames = info["keyframes"]
-    frame = frames[len(frames) // 2] if frames else (str(f.relative_to(p)) if (f := poster(take["dir"], take["file"])) else None)
+    frame = frames[len(frames) // 2] if frames else (f.relative_to(p).as_posix() if (f := poster(take["dir"], take["file"])) else None)
     return {"id": take["id"], "kind": "motion", "created": created, "path": info["video"], "poster": frame, "motion": info}
 
 
@@ -244,9 +244,9 @@ def kind_of(selection: str | None) -> str | None:
     return "image" if selection.startswith("still-") else "hf"
 
 
-def newest(p: Path, index: int, kind: str) -> str | None:
+def newest(p: Path, index: int, kind: str, *, exclude=()) -> str | None:
     """The take a segment switching to this kind uses: its newest still, or its newest rendered clip."""
-    takes = [t for t in listing(p, index) if t["kind"] == kind]
+    takes = [t for t in listing(p, index) if t["kind"] == kind and t["id"] not in exclude]
     if kind == "motion":
         rendered = [t for t in takes if t["file"] and motion(p, t["dir"])["video_current"]]
         takes = rendered or takes
