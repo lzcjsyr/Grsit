@@ -3,28 +3,48 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
+import uuid
 
-from .artifacts import stamp
+from core.infra.media.delivery import (
+    DeliveryOperation,
+    commit_deliverables,
+    commit_journal_path,
+    composition_lock_path,
+    invalidate_state_manifest,
+    project_delivery_lock,
+    recover_interrupted_delivery,
+)
+from core.infra.media.ffmpeg import (
+    ExportCancelledError,
+    active_cancellation_context,
+    cancel_active_media_operations,
+    check_cancelled,
+)
+
+from .artifacts import clip_cache_dir, harvest_existing_clips, stamp
 from .capabilities import inspect_machine
 from .encoding import encode, select_encoder
-from .renderer import _tool, capture, render_clip
-from .runtime import parse_size, subprocess_env
+from .renderer import _tool, capture, render_clip, run_cancellable
+from .runtime import copy_file_cow, parse_size, prepare_assets, subprocess_env
 
 ENGINE_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_WORKERS = 4
 MAX_WORKERS = 6
 MAX_ATTEMPTS = 3
 
-# Non-retryable contract/input failures should surface immediately with clip index and log path.
+# Non-retryable contract/input/cancellation failures should surface immediately.
 _CONTRACT_MARKERS = (
     'valueerror:',
     'html entry must exist',
@@ -38,6 +58,14 @@ _CONTRACT_MARKERS = (
     'referenceerror',
     'typeerror',
     'no such file',
+    'non-repeatable frame',
+    'custom html duration',
+    'missing #segment-root',
+    'missing #content-wrapper',
+    'outside caption-safe canvas',
+    'exportcancellederror',
+    '视频合成已取消',
+    'cancelled by',
 )
 _TRANSIENT_MARKERS = (
     'timed out',
@@ -48,10 +76,20 @@ _TRANSIENT_MARKERS = (
     'protocol error',
     'econnreset',
     'epipe',
-    'sigkill',
-    'sigterm',
     'browser capture failed',
 )
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(tmp, path)
+    except Exception:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def _inside(work: Path, raw: str, *, label: str) -> Path:
@@ -179,31 +217,83 @@ def verify_video(
     return meta
 
 
-def _check_decode(path: Path, expected_seconds: float) -> None:
-    result = subprocess.run(
+def _check_decode(
+    path: Path,
+    expected_seconds: float,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    result = run_cancellable(
         [_tool('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-i', str(path), '-f', 'null', '-'],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
         timeout=max(60, math.ceil(expected_seconds * 4)),
+        cancel_event=cancel_event,
     )
     if result.returncode != 0:
         raise RuntimeError(f'Full decode check failed for {path.name}: {result.stderr.strip()}')
 
 
-def _atomic_copy(source: Path, destination: Path) -> None:
-    destination = Path(destination).resolve()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temp = destination.with_name(f'.{destination.name}.{os.getpid()}.tmp')
-    try:
-        shutil.copy2(source, temp)
-        os.replace(temp, destination)
-    except Exception:
-        temp.unlink(missing_ok=True)
-        raise
+def _resolve_project_root(work: Path, delivery_target: Path) -> Path:
+    resolved_work = work.resolve()
+    if (
+        len(resolved_work.parents) >= 3
+        and resolved_work.parent.name == 'edits'
+        and resolved_work.parents[1].name == '.studio'
+    ):
+        return resolved_work.parents[2]
+    return delivery_target.parent
 
 
-def _should_retry(output_text: str, timed_out: bool) -> bool:
+def _deliver_atomically_with_lock(
+    work: Path,
+    candidate: Path,
+    delivery_target: Path,
+    srt_source: Path | None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, str | None]:
+    """Deliver final video (and optional SRT) via shared media/delivery.py journaled transaction."""
+    delivery_target = Path(delivery_target).resolve()
+    delivery_target.parent.mkdir(parents=True, exist_ok=True)
+    project_root = _resolve_project_root(work, delivery_target)
+    lock_path = composition_lock_path(delivery_target, str(project_root))
+    journal_path = commit_journal_path(delivery_target, str(project_root))
+
+    with project_delivery_lock(lock_path, cancel_event=cancel_event):
+        recover_interrupted_delivery(delivery_target, str(project_root))
+        check_cancelled(cancel_event)
+
+        job_id = uuid.uuid4().hex[:12]
+        tmp_files: list[Path] = []
+        ops: list[DeliveryOperation] = []
+        srt_target: Path | None = None
+        try:
+            tmp_video = delivery_target.with_name(f'.{delivery_target.name}.{job_id}.tmp')
+            tmp_files.append(tmp_video)
+            copy_file_cow(candidate, tmp_video)
+            ops.append(DeliveryOperation(role='master', action='replace', destination=delivery_target, temp_source=tmp_video))
+
+            if srt_source is not None:
+                if not srt_source.is_file():
+                    raise FileNotFoundError(f'SRT file not found: {srt_source}')
+                srt_target = delivery_target.with_suffix('.srt')
+                tmp_srt = srt_target.with_name(f'.{srt_target.name}.{job_id}.tmp')
+                tmp_files.append(tmp_srt)
+                copy_file_cow(srt_source, tmp_srt)
+                ops.append(DeliveryOperation(role='srt', action='replace', destination=srt_target, temp_source=tmp_srt))
+
+            check_cancelled(cancel_event)
+            commit_deliverables(ops, job_id, journal_path=journal_path)
+            invalidate_state_manifest(delivery_target, str(project_root))
+            return str(delivery_target), (str(srt_target) if srt_target is not None else None)
+        finally:
+            for tmp_path in tmp_files:
+                with suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+
+
+def _should_retry(output_text: str, timed_out: bool, *, cancelled: bool = False) -> bool:
+    if cancelled:
+        return False
     if timed_out:
         return True
     lower = output_text.lower()
@@ -212,7 +302,20 @@ def _should_retry(output_text: str, timed_out: bool) -> bool:
     return any(marker in lower for marker in _TRANSIENT_MARKERS)
 
 
-def _render_single_clip(work: Path, idx: int, clip: dict, width: int, height: int, fps: int, force: bool) -> Path:
+def _render_single_clip(
+    work: Path,
+    idx: int,
+    clip: dict,
+    width: int,
+    height: int,
+    fps: int,
+    force: bool,
+    *,
+    encoder_hint: str | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[Path, dict]:
+    check_cancelled(cancel_event)
+    t_clip0 = time.monotonic()
     build = work / 'build'
     build.mkdir(parents=True, exist_ok=True)
     frames = int(clip['frames'])
@@ -221,7 +324,14 @@ def _render_single_clip(work: Path, idx: int, clip: dict, width: int, height: in
     if clip.get('video'):
         video = _inside(work, str(clip['video']), label=f'clip {idx} video')
         verify_video(video, width, height, fps, frames, expect_audio=False)
-        return video
+        return video, {
+            'index': idx,
+            'kind': 'video',
+            'frames': frames,
+            'cache_hit': True,
+            'cache_source': 'prebuilt_video',
+            'wall_s': round(time.monotonic() - t_clip0, 3),
+        }
 
     entry = _inside(work, str(clip['html']), label=f'clip {idx} html').relative_to(work).as_posix()
     output = build / f'clip_{idx:03d}.mp4'
@@ -239,39 +349,67 @@ def _render_single_clip(work: Path, idx: int, clip: dict, width: int, height: in
         '--height', str(height),
         '--fps', str(fps),
         '--frames', str(frames),
+        '--skip-prepare-assets',
+        '--no-shared-reports',
+        '--use-clip-cache',
     ]
+    if encoder_hint:
+        cmd += ['--encoder-hint', encoder_hint]
     if force:
         cmd.append('--force')
 
     timeout = max(180, math.ceil(duration * 120))
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        check_cancelled(cancel_event)
+        ts = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         timed_out = False
         try:
-            proc = subprocess.run(
+            proc = run_cancellable(
                 cmd,
                 cwd=str(work),
                 env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
+                cancel_event=cancel_event,
             )
             combined = (proc.stdout or '') + ('\n' + proc.stderr if proc.stderr else '')
             returncode = proc.returncode
+        except ExportCancelledError:
+            with log_path.open('a', encoding='utf-8') as log:
+                log.write(f'\n=== clip {idx:03d} attempt {attempt}/{MAX_ATTEMPTS} ({ts}) cancelled ===\n')
+            raise
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             returncode = -1
             combined = f'Timed out after {timeout}s.\n{exc.stdout or ""}\n{exc.stderr or ""}'
 
         with log_path.open('a', encoding='utf-8') as log:
-            log.write(f'\n=== clip {idx:03d} attempt {attempt}/{MAX_ATTEMPTS} ({stamp}) rc={returncode} ===\n')
+            log.write(f'\n=== clip {idx:03d} attempt {attempt}/{MAX_ATTEMPTS} ({ts}) rc={returncode} ===\n')
             log.write(combined.strip() + '\n')
 
         if returncode == 0 and output.is_file():
-            return output
+            cache_source = None
+            if 'Reusing verified render:' in combined:
+                cache_source = 'output'
+            elif 'Reusing verified cached clip:' in combined:
+                cache_source = 'clip_cache'
+            elif 'Reusing verified preview:' in combined:
+                cache_source = 'preview'
+            return output, {
+                'index': idx,
+                'kind': 'html',
+                'entry': entry,
+                'frames': frames,
+                'cache_hit': cache_source is not None,
+                'cache_source': cache_source,
+                'attempts': attempt,
+                'wall_s': round(time.monotonic() - t_clip0, 3),
+            }
 
-        if attempt < MAX_ATTEMPTS and _should_retry(combined, timed_out):
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if cancelled:
+            raise ExportCancelledError('视频合成已取消')
+
+        if attempt < MAX_ATTEMPTS and _should_retry(combined, timed_out, cancelled=cancelled):
             continue
 
         tail = '\n'.join(combined.strip().splitlines()[-12:])
@@ -313,6 +451,45 @@ def _check_inputs(work: Path, manifest: dict, *, require_subtitles: bool | None 
     return audio, subtitles
 
 
+def _collect_clip_timings(
+    work: Path,
+    chosen: list[int],
+    run_stats: dict[int, dict],
+    wall_s: float,
+    pre_s: float,
+) -> dict:
+    build = work / 'build'
+    clip_records = []
+    cache_hits = 0
+    rendered_count = 0
+    for idx in chosen:
+        entry_info = dict(run_stats.get(idx) or {'index': idx})
+        if entry_info.get('kind') == 'html':
+            sidecar = build / f'clip_{idx:03d}.render.json'
+            if sidecar.is_file():
+                try:
+                    data = json.loads(sidecar.read_text(encoding='utf-8'))
+                    entry_info['fast_png'] = data.get('fastPng')
+                    entry_info['encoder'] = data.get('encoder')
+                    if not entry_info.get('cache_hit'):
+                        entry_info['timings'] = data.get('timings')
+                except (OSError, ValueError):
+                    pass
+            if entry_info.get('cache_hit'):
+                cache_hits += 1
+            else:
+                rendered_count += 1
+        clip_records.append(entry_info)
+    return {
+        'wall_s': round(wall_s, 3),
+        'prepare_s': round(pre_s, 3),
+        'total_clips': len(chosen),
+        'cache_hits': cache_hits,
+        'rendered_clips': rendered_count,
+        'clips': clip_records,
+    }
+
+
 def render_clips(
     work: Path | str,
     manifest_path: Path | str = 'render.json',
@@ -320,8 +497,10 @@ def render_clips(
     workers: int | None = None,
     force: bool = False,
     only: list[int] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[Path]:
     """Render all (or selected) clips from render.json using isolated worker processes."""
+    t_wall0 = time.monotonic()
     work = Path(work).resolve()
     manifest = _load_manifest(work, manifest_path)
     width, height = _read_size(work, manifest)
@@ -333,22 +512,80 @@ def render_clips(
         if not (0 <= idx < len(clips)):
             raise ValueError(f'Clip index out of range: {idx}')
 
+    has_html = any(clips[idx].get('html') for idx in chosen)
+    encoder_hint: str | None = None
+    t_pre0 = time.monotonic()
+    if has_html:
+        # Hoist vendor copy, encoder probe, and verified-clip snapshot ONCE before starting workers.
+        prepare_assets(work)
+        encoder_hint = select_encoder(_tool('ffmpeg'), 'h264', width, height, sys.platform)
+        harvest_existing_clips(work, clip_cache_dir(work))
+    pre_s = time.monotonic() - t_pre0
+
     raw_workers = workers if workers is not None else manifest.get('workers', DEFAULT_WORKERS)
     pool_size = max(1, min(MAX_WORKERS, int(raw_workers or DEFAULT_WORKERS), len(chosen)))
 
     results: dict[int, Path] = {}
-    if pool_size == 1:
-        for idx in chosen:
-            results[idx] = _render_single_clip(work, idx, clips[idx], width, height, fps, force)
-    else:
-        with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            futures = {
-                pool.submit(_render_single_clip, work, idx, clips[idx], width, height, fps, force): idx
-                for idx in chosen
-            }
-            for future in as_completed(futures):
-                idx = futures[future]
-                results[idx] = future.result()
+    run_stats: dict[int, dict] = {}
+    with active_cancellation_context(cancel_event) as active_cancel:
+        check_cancelled(active_cancel)
+        if pool_size == 1:
+            for idx in chosen:
+                path, stat = _render_single_clip(
+                    work,
+                    idx,
+                    clips[idx],
+                    width,
+                    height,
+                    fps,
+                    force,
+                    encoder_hint=encoder_hint,
+                    cancel_event=active_cancel,
+                )
+                results[idx] = path
+                run_stats[idx] = stat
+        else:
+            with ThreadPoolExecutor(max_workers=pool_size) as pool:
+                futures = {
+                    pool.submit(
+                        _render_single_clip,
+                        work,
+                        idx,
+                        clips[idx],
+                        width,
+                        height,
+                        fps,
+                        force,
+                        encoder_hint=encoder_hint,
+                        cancel_event=active_cancel,
+                    ): idx
+                    for idx in chosen
+                }
+                try:
+                    for future in as_completed(futures):
+                        idx = futures[future]
+                        path, stat = future.result()
+                        results[idx] = path
+                        run_stats[idx] = stat
+                except ExportCancelledError:
+                    active_cancel.set()
+                    for f in futures:
+                        f.cancel()
+                    raise
+                except Exception:
+                    for f in futures:
+                        f.cancel()
+                    raise
+
+    wall_s = time.monotonic() - t_wall0
+    summary = _collect_clip_timings(work, chosen, run_stats, wall_s, pre_s)
+    with suppress(OSError):
+        _write_json_atomic(work / 'build' / 'render-timings.json', summary)
+        total_frames = sum(int(clips[idx]['frames']) for idx in chosen)
+        _write_json_atomic(
+            work / 'render-status.json',
+            {'phase': 'rendered', 'completed': total_frames, 'total': total_frames, 'updatedAt': int(time.time() * 1000)},
+        )
     return [results[idx] for idx in chosen]
 
 
@@ -371,8 +608,19 @@ def compose(
     *,
     delivery: Path | str | None = None,
     srt: Path | str | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Compose rendered clips or reuse the verified video stream when only audio changes."""
+    t_total0 = time.monotonic()
+    timings: dict[str, float] = {
+        'validate_clips_s': 0.0,
+        'concat_s': 0.0,
+        'encode_or_remux_s': 0.0,
+        'verify_video_s': 0.0,
+        'decode_check_s': 0.0,
+        'delivery_s': 0.0,
+        'total_s': 0.0,
+    }
     work = Path(work).resolve()
     manifest = _load_manifest(work, manifest_path)
     width, height = _read_size(work, manifest)
@@ -385,6 +633,19 @@ def compose(
     build = work / 'build'
     build.mkdir(parents=True, exist_ok=True)
 
+    # Validate any explicitly requested SRT up front so typos fail fast before encoding/delivery.
+    srt_source: Path | None = None
+    if srt is not None:
+        srt_source = _inside(work, str(srt), label='srt')
+        if not srt_source.is_file():
+            raise FileNotFoundError(f'SRT file not found: {srt_source}')
+    elif manifest.get('srt'):
+        srt_source = _inside(work, str(manifest['srt']), label='srt')
+        if not srt_source.is_file():
+            raise FileNotFoundError(f'SRT file not found: {srt_source}')
+    elif subtitles is not None and (build / 'captions.srt').is_file():
+        srt_source = build / 'captions.srt'
+
     clip_paths = [
         _inside(work, str(clip['video']), label=f'clip {idx} video')
         if clip.get('video') else build / f'clip_{idx:03d}.mp4'
@@ -393,140 +654,144 @@ def compose(
     for clip_path in clip_paths:
         if not clip_path.is_file():
             raise FileNotFoundError(f'Rendered clip missing: {clip_path}. Run render first.')
-    video_sources = [*clip_paths, *([subtitles] if subtitles is not None else [])]
-    source_stamps = [stamp(path) for path in video_sources]
-    video_inputs = {
-        'width': width, 'height': height, 'fps': fps,
-        'clips': [[clip['frames'], _file_digest(path)] for clip, path in zip(clips, clip_paths)],
-        'subtitles': _file_digest(subtitles) if subtitles is not None else None,
-    }
 
-    ffmpeg = _tool('ffmpeg')
-    candidate = build / 'candidate_final.mp4'
-    record = build / 'candidate_final.compose.json'
-    temp_record = build / f'.candidate_final.{os.getpid()}.tmp.json'
-    temp_candidate = build / f'.candidate_final.{os.getpid()}.tmp.mp4'
-    temp_candidate.unlink(missing_ok=True)
-    encode_timeout = max(120, math.ceil(total_seconds * 15))
-    used_encoder = 'copy'
-    reuse_video = _compose_cache_matches(candidate, record, video_inputs)
+    with active_cancellation_context(cancel_event) as active_cancel:
+        check_cancelled(active_cancel)
+        video_sources = [*clip_paths, *([subtitles] if subtitles is not None else [])]
+        source_stamps = [stamp(path) for path in video_sources]
+        video_inputs = {
+            'width': width, 'height': height, 'fps': fps,
+            'clips': [[clip['frames'], _file_digest(path)] for clip, path in zip(clips, clip_paths)],
+            'subtitles': _file_digest(subtitles) if subtitles is not None else None,
+        }
 
-    if reuse_video:
-        video_input = ['-i', str(candidate)]
-    else:
-        # Validate clips and give concat filenames it can interpret safely.
-        concat_entries = []
-        for idx, (clip, clip_path) in enumerate(zip(clips, clip_paths)):
-            verify_video(clip_path, width, height, fps, clip['frames'], expect_audio=False)
-            if clip_path.parent == build and clip_path.name.isascii() and "'" not in clip_path.name:
-                concat_entries.append(f"file '{clip_path.name}'")
-            else:
-                staged = build / f'_src_{idx:03d}.mp4'
-                staged.unlink(missing_ok=True)
-                try:
-                    os.link(clip_path, staged)
-                except OSError:
-                    shutil.copy2(clip_path, staged)
-                concat_entries.append(f"file '{staged.name}'")
+        ffmpeg = _tool('ffmpeg')
+        candidate = build / 'candidate_final.mp4'
+        record = build / 'candidate_final.compose.json'
+        temp_record = build / f'.candidate_final.{os.getpid()}.tmp.json'
+        temp_candidate = build / f'.candidate_final.{os.getpid()}.tmp.mp4'
+        temp_candidate.unlink(missing_ok=True)
+        encode_timeout = max(120, math.ceil(total_seconds * 15))
+        used_encoder = 'copy'
+        reuse_video = _compose_cache_matches(candidate, record, video_inputs)
 
-        concat_list = build / '_concat.txt'
-        concat_list.write_text('\n'.join(concat_entries) + '\n', encoding='utf-8')
+        if reuse_video:
+            video_input = ['-i', str(candidate)]
+        else:
+            # Validate clips and give concat filenames it can interpret safely.
+            t_val0 = time.monotonic()
+            concat_entries = []
+            for idx, (clip, clip_path) in enumerate(zip(clips, clip_paths)):
+                check_cancelled(active_cancel)
+                verify_video(clip_path, width, height, fps, clip['frames'], expect_audio=False)
+                if clip_path.parent == build and clip_path.name.isascii() and "'" not in clip_path.name:
+                    concat_entries.append(f"file '{clip_path.name}'")
+                else:
+                    staged = build / f'_src_{idx:03d}.mp4'
+                    staged.unlink(missing_ok=True)
+                    copy_file_cow(clip_path, staged)
+                    concat_entries.append(f"file '{staged.name}'")
 
-        video_input = ['-f', 'concat', '-safe', '0', '-i', str(concat_list)]
+            concat_list = build / '_concat.txt'
+            concat_list.write_text('\n'.join(concat_entries) + '\n', encoding='utf-8')
+            timings['validate_clips_s'] = round(time.monotonic() - t_val0, 3)
 
-    try:
-        if reuse_video or subtitles is None:
-            subprocess.run(
-                [
-                    ffmpeg, '-nostdin', '-y', '-v', 'error',
+            video_input = ['-f', 'concat', '-safe', '0', '-i', str(concat_list)]
+
+        def _run_ffmpeg_checked(*args, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+            res = run_cancellable(
+                [ffmpeg, '-nostdin', '-y', '-v', 'error', *args],
+                cwd=cwd,
+                timeout=encode_timeout,
+                cancel_event=active_cancel,
+            )
+            if res.returncode != 0:
+                raise subprocess.CalledProcessError(res.returncode, res.args, output=res.stdout, stderr=res.stderr)
+            return res
+
+        try:
+            if reuse_video or subtitles is None:
+                t_enc0 = time.monotonic()
+                _run_ffmpeg_checked(
                     *video_input, '-i', str(audio),
                     '-map', '0:v:0', '-map', '1:a:0',
                     '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
                     '-movflags', '+faststart',
                     str(temp_candidate),
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=encode_timeout,
-            )
-        else:
-            merged_silent = build / f'._merged_silent.{os.getpid()}.mp4'
-            staged_ass = build / f'_captions_{os.getpid()}.ass'
-            try:
-                subprocess.run(
-                    [
-                        ffmpeg, '-nostdin', '-y', '-v', 'error',
+                )
+                timings['encode_or_remux_s'] = round(time.monotonic() - t_enc0, 3)
+            else:
+                merged_silent = build / f'._merged_silent.{os.getpid()}.mp4'
+                staged_ass = build / f'_captions_{os.getpid()}.ass'
+                try:
+                    t_cat0 = time.monotonic()
+                    _run_ffmpeg_checked(
                         *video_input, '-c:v', 'copy', '-an', str(merged_silent),
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                    timeout=encode_timeout,
-                )
-                shutil.copy2(subtitles, staged_ass)
-                rel_ass = staged_ass.relative_to(work).as_posix()
-
-                def _run_ffmpeg(*args):
-                    return subprocess.run(
-                        [ffmpeg, '-nostdin', '-y', '-v', 'error', *args],
-                        cwd=str(work),
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                        timeout=encode_timeout,
                     )
+                    timings['concat_s'] = round(time.monotonic() - t_cat0, 3)
 
-                result = encode(
-                    _run_ffmpeg,
-                    '-i', str(merged_silent),
-                    '-i', str(audio),
-                    '-map', '0:v:0', '-map', '1:a:0',
-                    '-vf', f'ass={rel_ass}',
-                    output=str(temp_candidate),
-                    width=width,
-                    height=height,
-                    codec='h264',
-                    extra=('-r', str(fps), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'),
-                )
-                used_encoder = getattr(result, 'aigc_encoder', select_encoder(ffmpeg, 'h264', width, height, sys.platform))
-            finally:
-                merged_silent.unlink(missing_ok=True)
-                staged_ass.unlink(missing_ok=True)
+                    copy_file_cow(subtitles, staged_ass)
+                    rel_ass = staged_ass.relative_to(work).as_posix()
 
-        verify_video(temp_candidate, width, height, fps, total_frames, expect_audio=True)
-        _check_decode(temp_candidate, total_seconds)
-        if source_stamps != [stamp(path) for path in video_sources]:
-            raise RuntimeError('Video fragments or subtitles changed during assembly. Run compose again.')
-        temp_record.write_text(json.dumps({'inputs': video_inputs, 'output': _file_digest(temp_candidate)}), encoding='utf-8')
-        os.replace(temp_candidate, candidate)
-        os.replace(temp_record, record)
-    finally:
-        temp_candidate.unlink(missing_ok=True)
-        temp_record.unlink(missing_ok=True)
+                    def _run_encode_ffmpeg(*args):
+                        return _run_ffmpeg_checked(*args, cwd=str(work))
 
-    delivered_path = None
-    delivered_srt = None
-    if delivery is not None:
-        delivery_target = Path(delivery).resolve()
-        _atomic_copy(candidate, delivery_target)
-        delivered_path = str(delivery_target)
+                    t_enc0 = time.monotonic()
+                    result = encode(
+                        _run_encode_ffmpeg,
+                        '-i', str(merged_silent),
+                        '-i', str(audio),
+                        '-map', '0:v:0', '-map', '1:a:0',
+                        '-vf', f'ass={rel_ass}',
+                        output=str(temp_candidate),
+                        width=width,
+                        height=height,
+                        codec='h264',
+                        extra=('-r', str(fps), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'),
+                    )
+                    timings['encode_or_remux_s'] = round(time.monotonic() - t_enc0, 3)
+                    used_encoder = getattr(result, 'aigc_encoder', select_encoder(ffmpeg, 'h264', width, height, sys.platform))
+                finally:
+                    merged_silent.unlink(missing_ok=True)
+                    staged_ass.unlink(missing_ok=True)
 
-        srt_source = None
-        if srt is not None:
-            srt_source = _inside(work, str(srt), label='srt')
-        elif manifest.get('srt'):
-            srt_source = _inside(work, str(manifest['srt']), label='srt')
-        elif subtitles is not None and (build / 'captions.srt').is_file():
-            srt_source = build / 'captions.srt'
+            check_cancelled(active_cancel)
+            t_ver0 = time.monotonic()
+            verify_video(temp_candidate, width, height, fps, total_frames, expect_audio=True)
+            timings['verify_video_s'] = round(time.monotonic() - t_ver0, 3)
 
-        if srt_source is not None and srt_source.is_file():
-            srt_target = delivery_target.with_suffix('.srt')
-            _atomic_copy(srt_source, srt_target)
-            delivered_srt = str(srt_target)
+            t_dec0 = time.monotonic()
+            _check_decode(temp_candidate, total_seconds, cancel_event=active_cancel)
+            timings['decode_check_s'] = round(time.monotonic() - t_dec0, 3)
+
+            if source_stamps != [stamp(path) for path in video_sources]:
+                raise RuntimeError('Video fragments or subtitles changed during assembly. Run compose again.')
+            temp_record.write_text(
+                json.dumps({'inputs': video_inputs, 'output': _file_digest(temp_candidate)}),
+                encoding='utf-8',
+            )
+            os.replace(temp_candidate, candidate)
+            os.replace(temp_record, record)
+        finally:
+            temp_candidate.unlink(missing_ok=True)
+            temp_record.unlink(missing_ok=True)
+
+        delivered_path = None
+        delivered_srt = None
+        if delivery is not None:
+            t_del0 = time.monotonic()
+            delivered_path, delivered_srt = _deliver_atomically_with_lock(
+                work,
+                candidate,
+                Path(delivery),
+                srt_source,
+                cancel_event=active_cancel,
+            )
+            timings['delivery_s'] = round(time.monotonic() - t_del0, 3)
+
+    timings['total_s'] = round(time.monotonic() - t_total0, 3)
+    with suppress(OSError):
+        _write_json_atomic(build / 'compose-timings.json', timings)
 
     return {
         'candidate': str(candidate),
@@ -540,6 +805,7 @@ def compose(
         'frames': total_frames,
         'seconds': round(total_seconds, 3),
         'verified': True,
+        'timings': timings,
     }
 
 
@@ -551,13 +817,26 @@ def run_manifest(
     srt: Path | str | None = None,
     workers: int | None = None,
     force: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """Validate inputs, render all clips, compose, verify, and deliver."""
     work = Path(work).resolve()
     manifest = _load_manifest(work, manifest_path)
     _check_inputs(work, manifest)
-    render_clips(work, manifest_path, workers=workers, force=force)
-    return compose(work, manifest_path, delivery=delivery, srt=srt)
+    render_clips(work, manifest_path, workers=workers, force=force, cancel_event=cancel_event)
+    return compose(work, manifest_path, delivery=delivery, srt=srt, cancel_event=cancel_event)
+
+
+def _install_worker_signal_handlers(cancel_event: threading.Event) -> None:
+    def _on_signal(signum, _frame):
+        cancel_event.set()
+        cancel_active_media_operations()
+
+    for sig_name in ('SIGTERM', 'SIGINT'):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            with suppress(OSError, ValueError):
+                signal.signal(sig, _on_signal)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -607,25 +886,40 @@ def main(argv: list[str] | None = None) -> None:
     p_one.add_argument('--fps', type=int, required=True)
     p_one.add_argument('--frames', type=int, required=True)
     p_one.add_argument('--force', action='store_true')
+    p_one.add_argument('--skip-prepare-assets', action='store_true')
+    p_one.add_argument('--encoder-hint')
+    p_one.add_argument('--no-shared-reports', action='store_true')
+    p_one.add_argument('--use-clip-cache', action='store_true')
 
     args = parser.parse_args(argv)
     if args.command == '_render-one':
+        worker_cancel = threading.Event()
+        _install_worker_signal_handlers(worker_cancel)
         payload = {
             'width': args.width,
             'height': args.height,
             'durationSeconds': args.frames / args.fps,
             'fps': args.fps,
         }
-        render_clip(
-            Path(args.work),
-            payload,
-            Path(args.output),
-            fps=args.fps,
-            entry=args.entry,
-            caption_zone=False,
-            force=args.force,
-            ignore_media=True,
-        )
+        with active_cancellation_context(worker_cancel):
+            try:
+                render_clip(
+                    Path(args.work),
+                    payload,
+                    Path(args.output),
+                    fps=args.fps,
+                    entry=args.entry,
+                    caption_zone=False,
+                    force=args.force,
+                    ignore_media=True,
+                    prepare_vendor=not args.skip_prepare_assets,
+                    selected_encoder=args.encoder_hint,
+                    write_shared_reports=not args.no_shared_reports,
+                    cache_dir=clip_cache_dir(args.work) if args.use_clip_cache else None,
+                    cancel_event=worker_cancel,
+                )
+            except ExportCancelledError:
+                sys.exit(143)
         return
 
     work = Path(args.work).resolve()

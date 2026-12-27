@@ -14,6 +14,8 @@ LOCAL_ENV = os.environ.copy()
 LOCAL_ENV.pop("CLAUDECODE", None)
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 WORKSPACE_AGENTS = {
+    "1": ("grist-writing", "Manuscript writing in Grist"),
+    "4": ("grist-motion", "Motion segment design in Grist"),
     "5": ("grist-assembly", "Video assembly in Grist"),
     "6": ("grist-covers", "Cover design in Grist"),
 }
@@ -63,7 +65,7 @@ def prepare_workspace_agent(step, cwd, context):
     definition.parent.mkdir(parents=True, exist_ok=True)
     definition.write_text(
         f"---\nname: {name}\ndescription: {description}\n"
-        "subagent: false\ntools:\n"
+        "mainAgent: true\nsubagent: false\ntools:\n"
         "  - view_file\n  - list_dir\n  - grep_search\n  - write_to_file\n"
         "  - replace_file_content\n  - run_command\n  - command_status\n---\n\n"
         f"{context}\n", encoding="utf-8",
@@ -74,22 +76,29 @@ def arguments(launch, *, prompt=None, max_turns=None):
     agent = launch["agent"]
     context = Path(launch["context"])
     step = launch.get("step")
-    production_agent = step in WORKSPACE_AGENTS
+    production_agent = step in {"5", "6"}
     project_dir = launch.get("project_dir")
     project_args = ["--add-dir", project_dir] if project_dir else []
+    effort = launch.get("agent_effort") if prompt is not None else None
+    effort_args = [f"--effort={effort}"] if effort else []
+    model = launch.get("agent_model") if prompt is not None else None
+    model_args = ["--model", model] if model else []
+    explicit_message = bool(launch.get("first_message"))
     if agent == "agy":
-        if production_agent:
+        if production_agent or (explicit_message and prompt is not None):
             args = ["--agent", WORKSPACE_AGENTS[step][0], *project_args]
         else:
             task = f"Read the task brief at {context} before working on this task."
             if prompt is not None:
-                return ["--print", f"{task}\n\n{prompt}", "--output-format", "json"]
+                return [*model_args, *effort_args, "--print", f"{task}\n\n{prompt}", "--output-format", "json"]
             args = ["--prompt-interactive", task + "\nThen wait for my instructions.", *project_args]
         settings = {"trustedWorkspaces": list(dict.fromkeys([str(Path(launch["cwd"]).resolve()), *project_args[1:]]))}
         if prompt is None:
             return [*args, "--mode", "auto", "--settings", json.dumps(settings)]
         settings["toolPermission"] = "always-proceed"
-        return [*args, "--settings", json.dumps(settings), "--print", prompt, "--output-format", "json"]
+        slash_args = ["--disable-slash-commands"] if explicit_message and prompt.lstrip().startswith("/") else []
+        return [*args, *model_args, *effort_args, *slash_args, "--settings", json.dumps(settings),
+                "--print", prompt, "--output-format", "json"]
     if agent == "codex":
         task = f"Read the task brief at {context} before working on this task."
         if prompt is None:
@@ -101,11 +110,15 @@ def arguments(launch, *, prompt=None, max_turns=None):
                     "--approve-for-me", "-c", f'projects.{cwd}.trust_level="trusted"', *project_args]
         # Use the explicit workspace-write profile. New Codex versions reject it with auto approval.
         headless_args = ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", *project_args]
-        if model := launch.get("agent_model"):
-            headless_args.extend(["--model", model])
-        if launch.get("deferred_render"):
-            prompt += (" Grist renders after this session. Save the specified source files and exit. "
-                       "Do not launch browsers or run preview, rendering, or capability commands.")
+        headless_args.extend(model_args)
+        if effort:
+            headless_args.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
+        handoff = (" Grist renders after this session. Save the specified source files and exit. "
+                   "Do not launch browsers or run preview, rendering, or capability commands.") if launch.get("deferred_render") else ""
+        if explicit_message:
+            instructions = json.dumps(task + handoff, ensure_ascii=False)
+            return [*headless_args, "-c", f"developer_instructions={instructions}", "--", prompt]
+        prompt += handoff
         return [*headless_args, f"{task}\n\n{prompt}"]
     if agent == "codebuddy":
         if production_agent:
@@ -121,7 +134,8 @@ def arguments(launch, *, prompt=None, max_turns=None):
             return [*args, "--permission-mode", "auto", "--settings", json.dumps({"trustedDirectories": directories})]
         return [*args, "--permission-mode", "auto"]
 
-    args = ["--print", prompt, *args, "--output-format", "json", "--max-turns", str(max_turns)]
+    # A message starting with a dash is positional text, even if it matches a native option.
+    args = ["--print", *model_args, *effort_args, *args, "--output-format", "json", "--max-turns", str(max_turns)]
     if production_agent or agent == "codebuddy":
         # Pre-approve edits and the render commands for this run without changing user settings.
         allowed = ["Bash(python *)", "Bash(python3 *)"]
@@ -134,7 +148,9 @@ def arguments(launch, *, prompt=None, max_turns=None):
             args.extend(["--permission-mode", "acceptEdits", "--allowedTools", "Read", "Glob", "Grep", *allowed])
         else:
             args.extend(["--permission-mode", "acceptEdits", "--allowedTools", ",".join(allowed), *project_args])
-    return args
+    if prompt.startswith("-"):
+        return [*args, "--", prompt]
+    return [args[0], prompt, *args[1:]]
 
 
 def codebuddy_result(payload):

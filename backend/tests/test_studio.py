@@ -1162,16 +1162,18 @@ class MotionRenderTests(unittest.TestCase):
     def test_covers_are_made_in_every_chosen_size(self):
         from unittest.mock import patch
         import runner
-        sizes=[]
-        def generate(project,server,model,size,style,count,title,subtitle):
-            sizes.append(size);return {'success':True,'cover_paths':[f'cover_{size}.png'],'failures':[],'style_id':style}
+        calls=[]
+        atomic_json(self.p/'text/mini_summary.json', {'summary':'两种尺寸共用同一篇文章的摘要。'})
+        def generate(project,server,model,size,style,count,title,subtitle,*,summary):
+            calls.append((size,summary));return {'success':True,'cover_paths':[f'cover_{size}.png'],'failures':[],'style_id':style}
         original=Path.cwd()
         try:
             with patch('core.pipeline.steps.generate_cover_images',side_effect=generate):
                 result=runner.run({'engine':str(ENGINE),'project':str(self.p),'step':'6','settings':{'step6':{
                     'cover_image_size_keys':['16:9','3:4','unknown'],'cover_image_server':'google_adc','cover_image_model':'gemini-3.1-flash-image'}}})
         finally:os.chdir(original)
-        self.assertTrue(result['success']);self.assertEqual(sizes,['3200x1800','2250x3000'])
+        self.assertTrue(result['success'], result)
+        self.assertEqual(calls, [('3200x1800','两种尺寸共用同一篇文章的摘要。'), ('2250x3000','两种尺寸共用同一篇文章的摘要。')])
         self.assertEqual(result['cover_paths'],['cover_3200x1800.png','cover_2250x3000.png'])
 
 class ImageModelTests(unittest.TestCase):

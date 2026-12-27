@@ -207,9 +207,6 @@ def run(request):
             result = call(fn, {**values, "tts_server": PROVIDER, "synthesize": synthesize})
     else:
         result = call(fn, values)
-    if step == "5" and result.get("success") and not getattr(config, "THREE_BY_FOUR_ENABLED", True):
-        # Revision history keeps the earlier copy; left here it would no longer match the video.
-        (project / "final_video_3x4.mp4").unlink(missing_ok=True)
     if step == "3" and result.get("missing_segments"):
         result["message"] = result.get("message", "") + " · Other recordings are still missing."
     return result

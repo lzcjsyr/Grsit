@@ -17,7 +17,9 @@ def generate_motion(launch, program, env, max_turns):
     index = payload["segmentIndex"]
     name = NAMES[launch["agent"]]
     print(f"Generating motion for segment {index} with {name}…", flush=True)
-    run_agent(program, env, launch, first_message(), max_turns, 1800, work)
+    # A failed take can be removed, so retain its CLI diagnostics with the session.
+    run_agent(program, env, launch, launch.get("first_message") or first_message(),
+              max_turns, 1800, Path(launch["context"]).parent)
     if not (work / "index.html").is_file():
         raise ValueError(f"{name} ended without saving the composition for segment {index}.")
     from core.infra.motion.renderer import render_clip
@@ -46,7 +48,8 @@ def run(request, params, steps, call):
         studio = Studio(Path(request["engine"]), Path(request["studio_data"]), Path(request["workspace"]))
         for index in motions:
             work = Path(request["motion_folders"][str(index)])
-            launch = prepare(studio, project, {"step": "4", "indices": [index], "folders": {index: work}, "headless": True},
+            launch = prepare(studio, project, {"step": "4", "indices": [index], "folders": {index: work},
+                                               "headless": True, "instructions": request.get("instructions", "")},
                              state={"settings": request["settings"]})
             launches.append((index, launch))
 

@@ -23,7 +23,8 @@ core/
 ├── domain/                # Business logic
 │   ├── summarizer.py      # Step 1.5 segmentation, step 2 summary
 │   ├── subtitles.py       # Subtitle line breaking and timing
-│   ├── composer.py        # Step 5 video composition (MoviePy)
+│   ├── composer.py        # Step 5 video composition entry (dual-engine: moviepy / ffmpeg)
+│   ├── composition_plan.py # Audio-driven serializable timeline plan & visual signature
 │   └── metadata.py        # Title, quote and focus-marker helpers
 │
 └── infra/                 # External systems
@@ -34,10 +35,16 @@ core/
     │   ├── image_client.py    # Step 4 images, step 6 covers, step 3 voice batch + SRT
     │   ├── tts_client.py      # ByteDance TTS and silence trimming
     │   └── task_context.py    # Task manifests for local Agent sessions
-    ├── motion/                # Shared Chrome capture, capabilities, opening and agent clips
+    ├── motion/                # Fast-PNG Chrome capture, SHA-256 clip cache, opening & agent assembly
     └── media/
-        ├── ffmpeg.py
-        ├── exporter.py
+        ├── delivery.py        # Shared project delivery lock, CoW/hardlink backup & crash recovery
+        ├── ffmpeg.py          # Cancellable FFmpeg helpers & persistent BGM loudnorm cache
+        ├── encoding.py        # Cross-platform H.264 hardware-first encoding strategy
+        ├── frame_renderer.py  # Bounded sliding-window multi-threaded PIL & video decoder
+        ├── audio_mixer.py     # Single-pass FFmpeg audio mix, alimiter & fast -c:v copy remux
+        ├── subtitle_renderer.py # Shared PIL subtitle rendering & frame-exact ffconcat band
+        ├── ffmpeg_composer.py # Single-pass FFmpeg Step 5 composer & fast-remux orchestration
+        ├── exporter.py        # Legacy MoviePy exporter
         └── three_by_four.py   # 3:4 distribution copy
 ```
 

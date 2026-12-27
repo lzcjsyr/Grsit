@@ -9,7 +9,7 @@ import math
 from contextlib import suppress
 import numpy as np
 from typing import Callable, List, Dict, Any, Optional, Tuple
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 # MoviePy 2.x imports (no editor module)
 from moviepy import (
@@ -25,19 +25,37 @@ from moviepy import (
 )
 
 from core.config import config
+from core.domain.composition_plan import SUPPORTED_VIDEO_EXTENSIONS, is_video_path
 from core.domain.subtitles import (
     calculate_subtitle_durations,
     format_subtitle_display_text,
     split_text_for_subtitle,
 )
+from core.infra.media.delivery import (
+    composition_lock_path,
+    invalidate_state_manifest,
+    project_delivery_lock,
+    recover_interrupted_delivery,
+)
 from core.infra.media.exporter import export_video
-from core.infra.media.ffmpeg import adjust_audio_speed, normalize_loudness as normalize_bgm_loudness
+from core.infra.media.ffmpeg import (
+    ExportCancelledError,
+    adjust_audio_speed,
+    is_persistent_cache_path,
+    normalize_loudness as normalize_bgm_loudness,
+)
+from core.infra.media.subtitle_renderer import (
+    create_editorial_subtitle_card as _render_editorial_subtitle_card,
+    create_text_image_pil as _render_text_image_pil,
+    resolve_subtitle_font as _resolve_subtitle_font_shared,
+    scale_subtitle_config_for_video as _scale_subtitle_config_shared,
+)
 from core.infra.media.three_by_four import PanelOptions, derive_output_path, export_three_by_four_video
 from core.shared import logger, handle_video_operation
 
 # ==================== 系统常量 ====================
 # 支持的视频格式（系统技术限制，非用户配置项）
-SUPPORTED_VIDEO_FORMATS = [".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".m4v"]
+SUPPORTED_VIDEO_FORMATS = sorted(SUPPORTED_VIDEO_EXTENSIONS)
 
 
 def three_by_four_panel_options() -> PanelOptions:
@@ -57,6 +75,21 @@ def three_by_four_panel_options() -> PanelOptions:
 class VideoComposer:
     """统一的视频合成器"""
     
+    @staticmethod
+    def resolve_composer_backend(backend: Optional[str] = None) -> str:
+        """解析 Step 5 合成后端：环境变量 GRIST_COMPOSER_BACKEND > 显式参数 > 配置项 > 默认 ffmpeg。"""
+        raw = (
+            os.environ.get("GRIST_COMPOSER_BACKEND")
+            or backend
+            or getattr(config, "COMPOSER_BACKEND", "ffmpeg")
+            or "ffmpeg"
+        )
+        normalized = str(raw).strip().lower()
+        if normalized in {"ffmpeg", "moviepy"}:
+            return normalized
+        logger.warning(f"未知合成后端 '{raw}'，回退为 ffmpeg")
+        return "ffmpeg"
+
     def compose_video(self, image_paths: List[str], audio_paths: List[str], output_path: str,
                      script_data: Dict[str, Any] = None, enable_subtitles: bool = False,
                      bgm_audio_path: Optional[str] = None, bgm_volume: float = 0.15,
@@ -65,9 +98,11 @@ class VideoComposer:
                      opening_narration_audio_path: Optional[str] = None,
                      image_size: str = "1280x720",
                      opening_quote: bool = True,
-                     project_root: Optional[str] = None) -> str:
+                     project_root: Optional[str] = None,
+                     backend: Optional[str] = None,
+                     cancel_event: Any = None) -> str:
         """
-        合成最终视频
+        合成最终视频（支持 moviepy / ffmpeg 双轨切换）
 
         Args:
             image_paths: 图像文件路径列表
@@ -82,134 +117,198 @@ class VideoComposer:
             opening_narration_audio_path: 开场口播音频路径
             image_size: 目标图像尺寸，如"1280x720"
             opening_quote: 是否包含开场金句
-            project_root: 项目根目录（用于存放响度标准化临时文件）
+            project_root: 项目根目录（用于存放临时文件与状态清单）
+            backend: 可选覆盖合成后端（"ffmpeg" | "moviepy"）
+            cancel_event: 可选取消信号（threading.Event）
 
         Returns:
             str: 输出视频路径
         """
+        selected_backend = self.resolve_composer_backend(backend)
+        if selected_backend == "ffmpeg":
+            from core.infra.media.ffmpeg_composer import FFmpegComposer
+            try:
+                FFmpegComposer().compose(
+                    image_paths=image_paths,
+                    audio_paths=audio_paths,
+                    output_path=output_path,
+                    script_data=script_data,
+                    enable_subtitles=enable_subtitles,
+                    bgm_audio_path=bgm_audio_path,
+                    bgm_volume=bgm_volume,
+                    narration_volume=narration_volume,
+                    opening_image_path=opening_image_path,
+                    opening_narration_audio_path=opening_narration_audio_path,
+                    image_size=image_size,
+                    opening_quote=opening_quote,
+                    project_root=project_root,
+                    panel_options=three_by_four_panel_options(),
+                    cancel_event=cancel_event,
+                )
+                return output_path
+            except ExportCancelledError:
+                raise
+            except Exception as e:
+                raise ValueError(f"视频合成错误: {e}") from e
+
         video_clips: List = []
         audio_clips: List = []
         temp_audio_paths: List[str] = []
         final_video = None
+        lock_path = composition_lock_path(output_path, project_root)
 
         try:
-            if len(image_paths) != len(audio_paths):
-                raise ValueError("图像文件数量与音频文件数量不匹配")
-            
-            # 解析目标尺寸
-            target_size = self._parse_image_size(image_size)
-            print(f"目标视频尺寸: {target_size[0]}x{target_size[1]}")
-            image_zoom_in_ratio = self._resolve_image_zoom_in_ratio()
-            if image_zoom_in_ratio > 1.0:
-                print(f"🔍 静态图片 Zoom In: 1.00x → {image_zoom_in_ratio:.2f}x（最后一张除外）")
+            with project_delivery_lock(lock_path, cancel_event=cancel_event):
+                # Always recover any interrupted prior delivery BEFORE rendering new frames.
+                recover_interrupted_delivery(output_path, project_root)
 
-            # 检测是否包含视频素材，决定输出帧率
-            has_videos = self._has_video_materials(image_paths)
-            configured_output_fps = int(getattr(config, "VIDEO_OUTPUT_FPS", 0) or 0)
-            target_fps = configured_output_fps if configured_output_fps > 0 else (30 if has_videos else 15)
-            print(f"检测到{'视频' if has_videos else '图片'}素材，使用{target_fps}fps输出")
+                if len(image_paths) != len(audio_paths):
+                    raise ValueError("图像文件数量与音频文件数量不匹配")
 
-            narration_speed_factor = float(getattr(config, "NARRATION_SPEED_FACTOR", 1.0) or 1.0)
-            if narration_speed_factor <= 0:
-                raise ValueError("口播变速系数必须大于0")
-            if abs(narration_speed_factor - 1.0) > 1e-3:
-                print(f"🎙️ 口播变速系数: {narration_speed_factor:.3f}")
-                print("🎧 使用 FFmpeg atempo 保持音高进行口播变速")
+                # 解析目标尺寸
+                target_size = self._parse_image_size(image_size)
+                print(f"目标视频尺寸: {target_size[0]}x{target_size[1]}")
+                image_zoom_in_ratio = self._resolve_image_zoom_in_ratio()
+                if image_zoom_in_ratio > 1.0:
+                    print(f"🔍 静态图片 Zoom In: 1.00x → {image_zoom_in_ratio:.2f}x（最后一张除外）")
 
-            processed_opening_audio_path = None
-            if opening_narration_audio_path and os.path.exists(opening_narration_audio_path):
-                processed_opening_audio_path = self._ensure_speed_adjusted_audio(
-                    opening_narration_audio_path,
-                    narration_speed_factor,
-                    temp_audio_paths
-                )
+                # 检测是否包含视频素材，决定输出帧率
+                has_videos = self._has_video_materials(image_paths)
+                configured_output_fps = int(getattr(config, "VIDEO_OUTPUT_FPS", 0) or 0)
+                target_fps = configured_output_fps if configured_output_fps > 0 else (30 if has_videos else 15)
+                print(f"检测到{'视频' if has_videos else '图片'}素材，使用{target_fps}fps输出")
 
-            # 创建开场片段
-            opening_seconds = self._create_opening_segment(
-                opening_image_path,
-                processed_opening_audio_path,
-                video_clips,
-                target_size,
-                opening_quote,
-                image_zoom_in_ratio,
-            )
+                narration_speed_factor = float(getattr(config, "NARRATION_SPEED_FACTOR", 1.0) or 1.0)
+                if narration_speed_factor <= 0:
+                    raise ValueError("口播变速系数必须大于0")
+                if abs(narration_speed_factor - 1.0) > 1e-3:
+                    print(f"🎙️ 口播变速系数: {narration_speed_factor:.3f}")
+                    print("🎧 使用 FFmpeg atempo 保持音高进行口播变速")
 
-            # 创建主要视频片段
-            self._create_main_segments(
-                image_paths,
-                audio_paths,
-                video_clips,
-                audio_clips,
-                target_size,
-                narration_speed_factor,
-                temp_audio_paths,
-                image_zoom_in_ratio,
-            )
-            
-            # 连接所有视频片段
-            print("正在合成最终视频...")
-            if config.ENABLE_TRANSITIONS and config.TRANSITION_STYLE != "cut":
-                # 使用过渡效果连接视频片段
-                final_video = self._concatenate_with_transitions(
+                processed_opening_audio_path = None
+                if opening_narration_audio_path and os.path.exists(opening_narration_audio_path):
+                    processed_opening_audio_path = self._ensure_speed_adjusted_audio(
+                        opening_narration_audio_path,
+                        narration_speed_factor,
+                        temp_audio_paths
+                    )
+
+                # 创建开场片段
+                opening_seconds = self._create_opening_segment(
+                    opening_image_path,
+                    processed_opening_audio_path,
                     video_clips,
-                    config.TRANSITION_STYLE,
-                    config.TRANSITION_DURATION
+                    target_size,
+                    opening_quote,
+                    image_zoom_in_ratio,
                 )
-            else:
-                # 简单拼接（无过渡效果）
-                final_video = concatenate_videoclips(video_clips, method="chain")
-            
-            # 添加字幕
-            final_video = self._add_subtitles(final_video, script_data, enable_subtitles, 
-                                            audio_clips, opening_seconds)
-            
-            # 调整口播音量
-            final_video = self._adjust_narration_volume(final_video, narration_volume)
-            
-            # 添加视觉效果
-            final_video = self._add_visual_effects(final_video, image_paths, target_size)
 
-            # 添加背景音乐
-            final_video = self._add_background_music(
-                final_video, bgm_audio_path, bgm_volume, project_root,
-                temp_audio_paths=temp_audio_paths, audio_clips=audio_clips
-            )
-            
-            # 输出视频
-            self._export_video(final_video, output_path, target_fps)
+                # 创建主要视频片段
+                self._create_main_segments(
+                    image_paths,
+                    audio_paths,
+                    video_clips,
+                    audio_clips,
+                    target_size,
+                    narration_speed_factor,
+                    temp_audio_paths,
+                    image_zoom_in_ratio,
+                )
 
-            # 基于已完成的横屏母版向外扩展画布；不重复合成动态画面和字幕。
-            if getattr(config, "THREE_BY_FOUR_ENABLED", True):
-                self.export_three_by_four(output_path, script_data)
-            else:
-                print("已关闭3:4贴片版，仅导出横屏母版")
-            
-            print(f"最终视频已保存: {output_path}")
-            return output_path
-            
+                # 连接所有视频片段
+                print("正在合成最终视频...")
+                if config.ENABLE_TRANSITIONS and config.TRANSITION_STYLE != "cut":
+                    # 使用过渡效果连接视频片段
+                    final_video = self._concatenate_with_transitions(
+                        video_clips,
+                        config.TRANSITION_STYLE,
+                        config.TRANSITION_DURATION
+                    )
+                else:
+                    # 简单拼接（无过渡效果）
+                    final_video = concatenate_videoclips(video_clips, method="chain")
+
+                # 添加字幕
+                final_video = self._add_subtitles(final_video, script_data, enable_subtitles,
+                                                audio_clips, opening_seconds)
+
+                # 调整口播音量
+                final_video = self._adjust_narration_volume(final_video, narration_volume)
+
+                # 添加视觉效果
+                final_video = self._add_visual_effects(final_video, image_paths, target_size)
+
+                # 添加背景音乐
+                final_video = self._add_background_music(
+                    final_video, bgm_audio_path, bgm_volume, project_root,
+                    temp_audio_paths=temp_audio_paths, audio_clips=audio_clips
+                )
+
+                # 输出视频
+                self._export_video(final_video, output_path, target_fps)
+                invalidate_state_manifest(output_path, project_root)
+
+                # 基于已完成的横屏母版向外扩展画布；关闭 3:4 时在同一项目锁内清理旧贴片副本。
+                if getattr(config, "THREE_BY_FOUR_ENABLED", True):
+                    self.export_three_by_four(output_path, script_data, cancel_event=cancel_event)
+                else:
+                    with suppress(OSError):
+                        derive_output_path(output_path).unlink(missing_ok=True)
+                    print("已关闭3:4贴片版，仅导出横屏母版")
+
+                print(f"最终视频已保存: {output_path}")
+                return output_path
+
+        except ExportCancelledError:
+            raise
         except Exception as e:
             raise ValueError(f"视频合成错误: {e}")
         finally:
             self._cleanup_resources(video_clips, audio_clips, final_video, temp_audio_paths)
-    
-    def export_three_by_four(self, master_path: str, script_data: Optional[Dict[str, Any]]) -> str:
+
+    def export_three_by_four(
+        self,
+        master_path: str,
+        script_data: Optional[Dict[str, Any]],
+        *,
+        cancel_event: Any = None,
+    ) -> str:
         """从横屏母版生成3:4贴片版；贴片样式读取 three_by_four 配置。"""
-        panel_font, panel_ttc_index = self.resolve_subtitle_font(
-            getattr(config, "SUBTITLE_FONT_FAMILY", "auto"),
-            int(getattr(config, "SUBTITLE_FONT_TTC_INDEX", 0) or 0),
-        )
-        three_by_four_path = derive_output_path(master_path)
-        export_three_by_four_video(
-            master_path,
-            three_by_four_path,
-            script_data,
-            font_path=panel_font,
-            font_ttc_index=panel_ttc_index,
-            quality_level=int(getattr(config, "THREE_BY_FOUR_QUALITY_LEVEL", 86) or 86),
-            panel=three_by_four_panel_options(),
-        )
-        print(f"3:4贴片版已保存: {three_by_four_path}")
-        return str(three_by_four_path)
+        lock_path = composition_lock_path(master_path)
+        with project_delivery_lock(lock_path, cancel_event=cancel_event):
+            recover_interrupted_delivery(master_path)
+
+            panel_font, panel_ttc_index = self.resolve_subtitle_font(
+                getattr(config, "SUBTITLE_FONT_FAMILY", "auto"),
+                int(getattr(config, "SUBTITLE_FONT_TTC_INDEX", 0) or 0),
+            )
+            panel = three_by_four_panel_options()
+            quality_level = int(getattr(config, "THREE_BY_FOUR_QUALITY_LEVEL", 86) or 86)
+            three_by_four_path = derive_output_path(master_path)
+            export_three_by_four_video(
+                master_path,
+                three_by_four_path,
+                script_data,
+                font_path=panel_font,
+                font_ttc_index=panel_ttc_index,
+                quality_level=quality_level,
+                panel=panel,
+                cancel_event=cancel_event,
+            )
+            with suppress(Exception):
+                from core.infra.media.ffmpeg_composer import record_three_by_four_state
+                record_three_by_four_state(
+                    master_path,
+                    three_by_four_path,
+                    script_data,
+                    panel=panel,
+                    font_path=panel_font,
+                    font_ttc_index=panel_ttc_index,
+                    quality_level=quality_level,
+                    cancel_event=cancel_event,
+                )
+            print(f"3:4贴片版已保存: {three_by_four_path}")
+            return str(three_by_four_path)
 
     @handle_video_operation("开场片段生成", critical=False, fallback_value=0.0)
     def _create_opening_segment(self, opening_image_path: Optional[str],
@@ -273,116 +372,17 @@ class VideoComposer:
     def _create_text_image_pil(self, text: str, font_size: int, font_path: str,
                                text_color: str, stroke_color: str, stroke_width: int,
                                ttc_index: int = 0, letter_spacing: int = 0) -> Image.Image:
-        """
-        使用 PIL 渲染文字到图片，完整保留 descender（下伸笔画）
-
-        这个方法解决了 MoviePy TextClip 裁切行楷字体底部笔画的问题
-
-        Args:
-            text: 要渲染的文字
-            font_size: 字体大小
-            font_path: 字体文件路径
-            text_color: 文字颜色
-            stroke_color: 描边颜色
-            stroke_width: 描边宽度
-
-        Returns:
-            PIL.Image.Image: 带透明背景的文字图片
-        """
-        try:
-            # 加载字体
-            font = ImageFont.truetype(font_path, font_size, index=ttc_index)
-
-            # 使用临时图片测量文字边界框
-            temp_img = Image.new('RGBA', (1, 1), (0, 0, 0, 0))
-            temp_draw = ImageDraw.Draw(temp_img)
-
-            letter_spacing = int(letter_spacing or 0)
-
-            # 获取文字边界框 (left, top, right, bottom)
-            # textbbox 会包含完整的 descender
-            if letter_spacing <= 0 or len(text) <= 1:
-                bbox = temp_draw.textbbox((0, 0), text, font=font, anchor='lt', stroke_width=stroke_width)
-            else:
-                cursor_x = 0.0
-                bbox = None
-                for idx, char in enumerate(text):
-                    char_bbox = temp_draw.textbbox(
-                        (cursor_x, 0),
-                        char,
-                        font=font,
-                        anchor='ls',
-                        stroke_width=stroke_width,
-                    )
-                    if bbox is None:
-                        bbox = list(char_bbox)
-                    else:
-                        bbox[0] = min(bbox[0], char_bbox[0])
-                        bbox[1] = min(bbox[1], char_bbox[1])
-                        bbox[2] = max(bbox[2], char_bbox[2])
-                        bbox[3] = max(bbox[3], char_bbox[3])
-
-                    advance = temp_draw.textlength(char, font=font)
-                    cursor_x += advance
-                    if idx < len(text) - 1:
-                        cursor_x += letter_spacing
-
-                bbox = tuple(int(round(v)) for v in (bbox or (0, 0, 1, 1)))
-
-            # 创建带透明背景的图片
-            width = max(1, bbox[2] - bbox[0] + stroke_width * 2)
-            height = max(1, bbox[3] - bbox[1] + stroke_width * 2)
-            img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(img)
-
-            # 计算绘制位置（考虑 bbox 的偏移）
-            draw_x = -bbox[0] + stroke_width
-            draw_y = -bbox[1] + stroke_width
-
-            # 转换颜色
-            if text_color == 'white':
-                fill = (255, 255, 255, 255)
-            else:
-                fill = text_color
-
-            if stroke_color == 'black':
-                stroke = (0, 0, 0, 255)
-            else:
-                stroke = stroke_color
-
-            # 绘制文字
-            if letter_spacing <= 0 or len(text) <= 1:
-                draw.text(
-                    (draw_x, draw_y),
-                    text,
-                    font=font,
-                    fill=fill,
-                    stroke_width=stroke_width,
-                    stroke_fill=stroke,
-                    anchor='lt'
-                )
-            else:
-                cursor_x = draw_x
-                for idx, char in enumerate(text):
-                    draw.text(
-                        (cursor_x, draw_y),
-                        char,
-                        font=font,
-                        fill=fill,
-                        stroke_width=stroke_width,
-                        stroke_fill=stroke,
-                        anchor='ls'
-                    )
-                    advance = draw.textlength(char, font=font)
-                    cursor_x += advance
-                    if idx < len(text) - 1:
-                        cursor_x += letter_spacing
-
-            return img
-
-        except Exception as e:
-            logger.warning(f"PIL 文字渲染失败: {e}，将返回空图片")
-            return Image.new('RGBA', (1, 1), (0, 0, 0, 0))
+        """使用共享 PIL 渲染器绘制字幕文字，完整保留 descender（下伸笔画）。"""
+        return _render_text_image_pil(
+            text=text,
+            font_size=font_size,
+            font_path=font_path,
+            text_color=text_color,
+            stroke_color=stroke_color,
+            stroke_width=stroke_width,
+            ttc_index=ttc_index,
+            letter_spacing=letter_spacing,
+        )
 
     def _fit_opening_video_duration(self, video_clip, target_duration: float, clip_label: str):
         """按音频时长调整开场视频：短了定格最后一帧，长了按策略压缩或裁剪。"""
@@ -1020,7 +1020,11 @@ class VideoComposer:
         if project_root and getattr(config, "BGM_NORMALIZE_LOUDNESS", False):
             orig_path = bgm_audio_path
             bgm_audio_path = self._normalize_bgm_loudness(bgm_audio_path, project_root)
-            if temp_audio_paths is not None and bgm_audio_path != orig_path:
+            if (
+                temp_audio_paths is not None
+                and bgm_audio_path != orig_path
+                and not is_persistent_cache_path(bgm_audio_path)
+            ):
                 temp_audio_paths.append(bgm_audio_path)
 
         bgm_clip = AudioFileClip(bgm_audio_path)
@@ -1205,7 +1209,7 @@ class VideoComposer:
                 final_video.close()
         if temp_audio_paths:
             for temp_path in temp_audio_paths:
-                if temp_path and os.path.exists(temp_path):
+                if temp_path and not is_persistent_cache_path(temp_path) and os.path.exists(temp_path):
                     with suppress(Exception):
                         os.remove(temp_path)
     
@@ -1323,28 +1327,7 @@ class VideoComposer:
         video_height: int,
     ) -> Dict[str, Any]:
         """将字幕视觉参数从 1280x720 基准等比缩放到实际母版尺寸。"""
-        scaled = dict(subtitle_config)
-        width_scale = max(0.01, float(video_width) / 1280.0)
-        height_scale = max(0.01, float(video_height) / 720.0)
-        scale = max(0.75, min(2.0, min(width_scale, height_scale)))
-
-        for key, minimum in (
-            ("font_size", 18),
-            ("stroke_width", 1),
-            ("margin_bottom", 0),
-            ("line_spacing", 0),
-            ("letter_spacing", 0),
-            ("background_horizontal_padding", 0),
-            ("background_vertical_padding", 0),
-            ("baseline_safe_padding", 2),
-        ):
-            if key in scaled:
-                scaled[key] = max(minimum, int(round(float(scaled[key] or 0) * scale)))
-
-        shadow_offset = scaled.get("shadow_offset")
-        if isinstance(shadow_offset, (tuple, list)) and len(shadow_offset) == 2:
-            scaled["shadow_offset"] = tuple(int(round(float(value) * scale)) for value in shadow_offset)
-        return scaled
+        return _scale_subtitle_config_shared(subtitle_config, video_width, video_height)
     
     def _calculate_subtitle_durations(self, subtitle_texts: List[str], total_duration: float) -> List[float]:
         """计算每行字幕的显示时长"""
@@ -1470,52 +1453,13 @@ class VideoComposer:
         video_width: int,
     ) -> Image.Image:
         """渲染电影编辑部风格的自适应圆角字幕卡。"""
-        preferred_size = int(subtitle_config.get("font_size", 66) or 66)
-        minimum_size = max(32, int(round(preferred_size * 0.72)))
-        letter_spacing = int(subtitle_config.get("letter_spacing", 0) or 0)
-        horizontal_padding = max(24, int(round(preferred_size * 0.58)))
-        top_padding = max(16, int(round(preferred_size * 0.34)))
-        bottom_padding = max(16, int(round(preferred_size * 0.34)))
-        max_card_width = max(240, int(video_width * 0.90))
-        max_text_width = max(120, max_card_width - horizontal_padding * 2)
-
-        text_image = None
-        for size in range(preferred_size, minimum_size - 1, -2):
-            candidate = self._create_text_image_pil(
-                text=text,
-                font_size=size,
-                font_path=font_path,
-                text_color=(246, 240, 226, 255),
-                stroke_color=(35, 30, 28, 255),
-                stroke_width=max(1, int(round(size / 64))),
-                ttc_index=ttc_index,
-                letter_spacing=letter_spacing,
-            )
-            text_image = candidate
-            if candidate.width <= max_text_width:
-                break
-
-        if text_image is None:
-            return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-
-        card_width = min(max_card_width, text_image.width + horizontal_padding * 2)
-        card_height = text_image.height + top_padding + bottom_padding
-        card = Image.new("RGBA", (card_width, card_height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(card)
-        radius = max(12, int(round(preferred_size * 0.27)))
-        border_width = max(1, int(round(preferred_size / 34)))
-        draw.rounded_rectangle(
-            (0, 0, card_width - 1, card_height - 1),
-            radius=radius,
-            fill=(13, 18, 25, 218),
-            outline=(92, 86, 80, 190),
-            width=border_width,
+        return _render_editorial_subtitle_card(
+            text=text,
+            subtitle_config=subtitle_config,
+            font_path=font_path,
+            ttc_index=ttc_index,
+            video_width=video_width,
         )
-
-        text_x = max(0, (card_width - text_image.width) // 2)
-        text_y = top_padding
-        card.alpha_composite(text_image, (text_x, text_y))
-        return card
     
     def split_text_for_subtitle(
         self,
@@ -1533,50 +1477,11 @@ class VideoComposer:
         style: str = "classic",
     ) -> Tuple[Optional[str], int]:
         """解析字幕字体路径和 TTC index。"""
-        preferred_text = (preferred or "").strip()
-        if preferred_text and preferred_text.lower() != "auto":
-            if os.path.exists(preferred_text):
-                return preferred_text, int(preferred_ttc_index or 0)
-            logger.warning("配置的字幕字体不存在，自动回退到系统字体: %s", preferred_text)
-
-        editorial_fonts = [
-            # macOS
-            ("/System/Library/Fonts/Supplemental/Songti.ttc", 1),
-            # Windows
-            ("C:/Windows/Fonts/simsun.ttc", 0),
-            ("C:/Windows/Fonts/simkai.ttf", 0),
-            # Linux
-            ("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 0),
-            ("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc", 0),
-            ("/usr/share/fonts/opentype/adobe-source-han-serif/SourceHanSerifSC-Bold.otf", 0),
-        ]
-        common_fonts = [
-            # macOS
-            ("/System/Library/Fonts/PingFang.ttc", 0),
-            ("/System/Library/Fonts/STHeiti Light.ttc", 0),
-            ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
-            # Windows
-            ("C:/Windows/Fonts/msyh.ttc", 0),
-            ("C:/Windows/Fonts/simhei.ttf", 0),
-            ("C:/Windows/Fonts/simsun.ttc", 0),
-            # Linux
-            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
-            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0),
-            ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", 0),
-            ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
-        ]
-
-        candidates = editorial_fonts + common_fonts if str(style).lower() == "editorial" else common_fonts
-        for font_path, ttc_index in candidates:
-            if os.path.exists(font_path):
-                return font_path, ttc_index
-
-        return None, 0
+        return _resolve_subtitle_font_shared(preferred, preferred_ttc_index, style)
 
     def _is_video_file(self, file_path: str) -> bool:
         """检测是否为视频文件"""
-        file_extension = os.path.splitext(file_path)[1].lower()
-        return file_extension in SUPPORTED_VIDEO_FORMATS
+        return is_video_path(file_path)
     
     def _has_video_materials(self, media_paths: List[str]) -> bool:
         """检测是否包含视频素材"""

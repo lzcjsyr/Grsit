@@ -210,10 +210,12 @@ def parser():
                      help="Refresh enabled opening audio, or include it in selected visuals. --no-opening skips it for voice.")
     run.add_argument("--batch", choices=["all", "missing", "selected"], help="Visual generation scope; selected uses --segments or job indices.")
     run.add_argument("--agent", help="Override the selected local Agent for this step.")
-    run.add_argument("--agent-model", help="Select Codex CLI and override its model for this run.")
+    run.add_argument("--agent-model", metavar="MODEL", help="Use this model with the selected Agent. Empty uses its local default.")
+    run.add_argument("--agent-effort", metavar="LEVEL",
+                     help="Use a reasoning level supported by the selected Agent and model. Empty uses the Agent's local default.")
     run.add_argument("--revise", action="store_true", default=None, help="Continue a saved Agent assembly or HTML cover design.")
     run.add_argument("--missing", action="store_true", help="Plan missing/outdated work. Combine with settings or a writing brief, without explicit job scope or mode.")
-    instructions(run, "Task instructions for Writing, Agent Assembly, or Agent Covers.")
+    instructions(run, "First user message for Writing, Motion, Agent Assembly, or Agent Covers.")
     waiting(run)
     production = commands.add_parser("production", help="Plan, run, or inspect multiple steps.")
     actions = production.add_subparsers(dest="action", required=True)
@@ -224,7 +226,7 @@ def parser():
         sub.add_argument("--scope", choices=["all", "missing"], default="missing", help="missing resumes unfinished/outdated work; all regenerates selected steps.")
         sub.add_argument("--no-covers", action="store_true", help="Exclude step 6 from this run.")
         sub.add_argument("--refresh-summary", action="store_true", help="Refresh a stale saved summary when step 4 runs.")
-        sub.add_argument("--params", help="Section-keyed settings override for the entire run.")
+        sub.add_argument("--params", help="Section-keyed settings override for the entire run, including per-step agent_effort.")
         instructions(sub, "Step 1 writing brief; required for direct writing.")
         if action == "run":
             waiting(sub)
@@ -436,15 +438,18 @@ def run_cli(args):
         settings = load(args.params) if args.params else {}
         if not isinstance(settings, dict):
             raise CommandError("--params must contain a section-keyed JSON object.")
-        if args.agent or args.agent_model:
+        if args.agent or args.agent_model is not None or args.agent_effort is not None:
             if args.step not in {"1", "4", "5", "6"}:
                 raise CommandError("This step does not use a local Agent.")
             section = settings.setdefault(f"step{args.step}", {})
-            if args.agent_model and args.agent not in {None, "codex"}:
-                raise CommandError("--agent-model is supported by Codex CLI.")
-            section["agent_cli"] = args.agent or "codex"
-            if args.agent_model:
+            if not isinstance(section, dict):
+                raise CommandError(f"step{args.step} settings must be a JSON object.")
+            if args.agent:
+                section["agent_cli"] = args.agent
+            if args.agent_model is not None:
                 section["agent_model"] = args.agent_model
+            if args.agent_effort is not None:
+                section["agent_effort"] = args.agent_effort
         result = client.call(path + "/step", {"step": args.step, "job": job, "settings": settings,
                                             "pipeline": args.missing})
         return finish_if_requested(client, "autoruns" if "steps" in result else "jobs", args, result)

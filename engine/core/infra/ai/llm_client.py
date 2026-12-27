@@ -222,7 +222,7 @@ def _resolve_google_adc_project() -> Optional[str]:
 
 # Google 图像接口常因限流返回 429：至少重试 5 次，等待约 5→10→20→40→60 秒。
 @retry_on_failure(max_retries=5, delay=5.0)
-def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image", use_adc=False):
+def text_to_image_google(prompt, size="1024x1024", model="gemini-nano-banana-3", use_adc=False):
     aspect_ratio, image_size, mapped_dims = _map_custom_size_to_google(size, model)
     if not _parse_wxh_size(size):
         logger.warning(f"Google图像尺寸格式无法解析: {size}，已回退到 {aspect_ratio}/{image_size}")
@@ -259,9 +259,7 @@ def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image
                 parts=[types.Part.from_text(text=prompt)],
             )
         ]
-        generate_content_config = types.GenerateContentConfig(
-            temperature=1.0,
-            top_p=0.95,
+        config_values = dict(
             max_output_tokens=32768,
             response_modalities=["TEXT", "IMAGE"],
             safety_settings=[
@@ -279,6 +277,10 @@ def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image
                 thinking_level="MINIMAL",
             ),
         )
+        # Nano Banana 3 拒绝采样参数（"temperature is not supported for this model"）。
+        if "nano-banana-3" not in str(model).lower():
+            config_values.update(temperature=1.0, top_p=0.95)
+        generate_content_config = types.GenerateContentConfig(**config_values)
 
         response = client.models.generate_content(
             model=model,

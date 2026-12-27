@@ -6,6 +6,7 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import { librarySettings, orderedLibraryGroups } from "../library";
 import type { LibraryCatalog, LibraryItem, LibraryRevision } from "../types";
+import { useDialogFocus } from "./useDialogFocus";
 
 type Value = LibraryItem["value"];
 
@@ -22,6 +23,7 @@ export default function LibraryPanel({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const uid = useId();
+  const dialog = useDialogFocus(!embedded);
   const { t, locale } = useI18n();
   const [catalog, setCatalog] = useState<LibraryCatalog>({ groups: [] });
   const [groupId, setGroupId] = useState(initialGroup);
@@ -204,7 +206,7 @@ export default function LibraryPanel({
         {groups.map((g) => <button key={`${g.step}-${g.id}`} className={group === g ? "active" : ""} disabled={busy}
           onClick={() => choose(g.id, g.items[0]?.id || (g.error ? "__source__" : undefined))}><span>{groupLabel(g)}</span><span className="mono">{g.items.length}</span></button>)}
       </nav>
-      <div className="library-items">
+      <div className="library-items" key={`${groupId}-${group?.step ?? 0}`}>
         <div className="library-list-heading"><span>{groupLabel(group)}</span>
           {group && !["prompt", "skill"].includes(group.kind) && <button className="icon-button" aria-label={t("Add style or template")} disabled={busy || Boolean(group.error)} onClick={() => startCreate(false)}><Plus size={15} /></button>}
           {kind === "skill" && <button className="icon-button" aria-label={t("Import skill")} disabled={busy} onClick={() => startCreate(true)}><Upload size={15} /></button>}
@@ -273,7 +275,7 @@ export default function LibraryPanel({
     </div>
   </>;
   if (embedded) return <section className="library-panel" aria-label={t("Skills & templates")}>{body}</section>;
-  return <div className="modal-backdrop"><section className="modal library-modal" role="dialog" aria-modal="true" aria-labelledby={`${uid}-library-title`}>
+  return <div className="modal-backdrop"><section ref={dialog} className="modal library-modal" role="dialog" aria-modal="true" aria-labelledby={`${uid}-library-title`} tabIndex={-1}>
     <div className="modal-heading"><h2 id={`${uid}-library-title`}>{t("Skills & templates")}</h2>
       <button className="icon-button" aria-label={t("Close library")} disabled={busy} onClick={() => { if (guard()) onClose(); }}><X size={18} /></button></div>{body}
   </section></div>;

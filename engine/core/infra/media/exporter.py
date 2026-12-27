@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from core.infra.media.encoding import h264_profile_level_params
+
 
 def export_video(
     final_video,
@@ -74,7 +76,7 @@ def _write_video(
         width = int(getattr(final_video, "w", 0) or 0)
         height = int(getattr(final_video, "h", 0) or 0)
 
-        ffmpeg_extra_params.extend(_h264_profile_level_params(width, height))
+        ffmpeg_extra_params.extend(h264_profile_level_params(width, height))
 
         if bitrate_mode == "quality":
             ffmpeg_extra_params.extend(["-q:v", str(quality_level)])
@@ -133,18 +135,3 @@ def _build_fade_filter(final_video, fade_in_seconds: float, ending_fade_seconds:
         vf_parts.append(f"fade=t=out:st={fade_out_start}:d={ending_fade_seconds}")
 
     return ",".join(vf_parts) if vf_parts else None
-
-
-def _h264_profile_level_params(width: int, height: int) -> list[str]:
-    if width and height:
-        if width > 3840 or height > 2160:
-            return ["-profile:v", "high", "-level", "5.2"]
-        if width > 2560 or height > 1440:
-            return ["-profile:v", "high", "-level", "5.2"]
-        if width > 1920 or height > 1080:
-            return ["-profile:v", "high", "-level", "5.1"]
-        if width > 1280 or height > 720:
-            return ["-profile:v", "main", "-level", "4.1"]
-        return ["-profile:v", "main", "-level", "3.1"]
-
-    return ["-profile:v", "main"]

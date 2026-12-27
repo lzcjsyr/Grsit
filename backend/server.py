@@ -42,7 +42,8 @@ ENGINE_SECTIONS = {"step2": "step1_5", "step4_summary": "step2"}
 DESKTOP_SECTIONS = {engine: desktop for desktop, engine in ENGINE_SECTIONS.items()}
 SETTINGS_SECTIONS = {"agents", "global", "step1", "step2", "step3", "step4", "step4_summary", "step5", "three_by_four", "step6", "subtitles", "motion_opening"}
 # Which service or model makes the next output. Changing one leaves finished work current.
-PROVIDER_SETTINGS = {"agent_cli", "agent_model", "llm_server", "llm_model", "image_server", "image_model", "cover_image_server", "cover_image_model", "tts_model", "cover_method", "assembly_method", "agent_skill", "agent_music_mix"}
+AGENT_SETTINGS = {"agent_cli", "agent_model", "agent_effort"}
+PROVIDER_SETTINGS = AGENT_SETTINGS | {"llm_server", "llm_model", "image_server", "image_model", "cover_image_server", "cover_image_model", "tts_model", "cover_method", "assembly_method", "agent_skill", "agent_music_mix"}
 LINKS_FILE = "projects.json"
 HIDDEN_FILE = "hidden-projects.json"
 # Default project folders of the app's earlier names, beside today's.
@@ -182,7 +183,7 @@ DURATION_CACHE = {}
 
 def engine_settings(settings):
     """Project settings as the engine's configuration accepts them (its section names, no desktop-only keys)."""
-    return {ENGINE_SECTIONS.get(section, section): {k: v for k, v in values.items() if k not in {"agent_cli", "agent_model"} and k not in DESKTOP_SETTINGS.get(section, ())}
+    return {ENGINE_SECTIONS.get(section, section): {k: v for k, v in values.items() if k not in AGENT_SETTINGS and k not in DESKTOP_SETTINGS.get(section, ())}
             for section, values in settings.items() if section != "agents"}
 
 
@@ -656,7 +657,7 @@ class Studio:
         return read_json(self.data / GOOGLE_CHECK_FILE, {})
 
     def check_google_adc(self, body):
-        models = sorted({str(m).strip() for m in body.get("models") or [] if str(m).strip()}) or ["gemini-3.1-flash-image"]
+        models = sorted({str(m).strip() for m in body.get("models") or [] if str(m).strip()}) or ["gemini-nano-banana-3"]
         request = json.dumps({"engine": str(self.engine), "models": models}, ensure_ascii=False)
         try:
             # Its own process: Google's libraries stay out of the service, and a stalled network call is bounded.
@@ -1655,6 +1656,8 @@ class Studio:
                     opening = bool(enabled and (batch == "all" or not detail["opening"]["visual"]))
                 if not indices and not opening:
                     raise ValueError("No segments need generation. Choose all or enter segment numbers.")
+                if body.get("instructions") and not any(s["index"] in indices and s.get("visualizer") == "hf" for s in candidates):
+                    raise ValueError("Select at least one motion segment to send Agent instructions.")
                 missing_audio = [s["index"] for s in candidates if s["index"] in indices and s.get("visualizer") == "hf" and not s["audio"]]
                 if missing_audio:
                     raise ValueError("Generate recordings for motion segments first: " + ", ".join(map(str, missing_audio)))
@@ -1705,8 +1708,8 @@ class Studio:
             launch = None
             if body.get("mode") == "agent":
                 from context import prepare
-                instructions = body.get("instructions", "").strip()
-                if step == "1" and self.writing_options(self.state(p))["mode"] == "direct" and not instructions:
+                instructions = body.get("instructions", "")
+                if step == "1" and self.writing_options(self.state(p))["mode"] == "direct" and not instructions.strip():
                     raise ValueError("Supply a topic and writing instructions for direct Agent writing.")
                 launch = prepare(self, p, {"step": step, "headless": True, "revise": bool(body.get("revise")),
                                             "instructions": instructions})

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import wave
 from urllib.error import HTTPError
 from urllib.parse import quote
 
@@ -27,6 +28,12 @@ class CliTests(unittest.TestCase):
         cls.data = root / "data"
         cls.workspace = root / "projects"
         cls.env = {**os.environ, "GRIST_RESOLVED_DATA_DIR": str(cls.data)}
+        # Direct unittest runs bypass scripts/python.mjs. Use the same staged
+        # motion dependencies as the desktop launcher and npm test.
+        runtime = ENGINE.parent / "runtime"
+        manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))
+        cls.env.setdefault("AIGC_MOTION_MODULES", str(runtime / manifest["motion_modules"]))
+        cls.env.setdefault("AIGC_BROWSER_PATH", str(runtime / manifest["chrome"]))
         cls.env.pop("STUDIO_TOKEN", None)
         if os.name != "nt":
             directory = root / "bin"
@@ -34,19 +41,30 @@ class CliTests(unittest.TestCase):
             fixture = directory / "writer.py"
             fixture.write_text(
                 "import json, sys\nfrom pathlib import Path\n"
-                "context = Path(sys.argv[sys.argv.index('--append-system-prompt-file') + 1])\n"
-                "launch = json.loads(context.with_name('launch.json').read_text())\n"
-                "raw = json.loads(sys.argv[1])\n"
-                "if 'INVALID_TEST_MANUSCRIPT' in context.read_text(): raw = {'content': 42}\n"
+                "agent, raw, *args = sys.argv[1:]\n"
+                "session = Path.cwd().parent\n"
+                "if '--append-system-prompt-file' in args:\n"
+                "    session = Path(args[args.index('--append-system-prompt-file') + 1]).parent\n"
+                "launch = json.loads((session / 'launch.json').read_text())\n"
+                "assert launch['agent'] == agent\n"
+                "(session / 'fixture-argv.json').write_text(json.dumps(args))\n"
+                "if '--effort=unsupported' in args:\n"
+                "    sys.exit('Unsupported effort for this model')\n"
+                "prompt = args[-1] if agent == 'codex' or '--' in args else args[args.index('--print') + 1]\n"
+                "raw = json.loads(raw)\n"
+                "if 'INVALID_TEST_MANUSCRIPT' in prompt: raw = {'content': 42}\n"
                 "Path(launch['manuscript']).write_text(json.dumps(raw))\n"
-                "print(json.dumps({'is_error': False}))\n",
+                "print(json.dumps({'claude': {'is_error': False}, 'agy': {'status': 'SUCCESS'},\n"
+                "                  'codebuddy': [{'type': 'result', 'is_error': False}],\n"
+                "                  'codex': {'type': 'turn.completed'}}[agent]))\n",
                 encoding="utf-8")
             raw = {"source_name": "Test", "content": "New manuscript.", "video_titles": ["Test"],
                    "cover_titles": ["Test"], "cover_subtitles": [], "golden_quotes": []}
-            fake = directory / "claude"
-            fake.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(str(arg)) for arg in
-                            [sys.executable, fixture, json.dumps(raw)]) + ' "$@"\n', encoding="utf-8")
-            fake.chmod(0o700)
+            for agent in ("claude", "agy", "codebuddy", "codex"):
+                fake = directory / agent
+                fake.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(str(arg)) for arg in
+                                [sys.executable, fixture, agent, json.dumps(raw)]) + ' "$@"\n', encoding="utf-8")
+                fake.chmod(0o700)
             cls.env["PATH"] = str(directory) + os.pathsep + cls.env.get("PATH", "")
         command = [sys.executable, str(BACKEND / "service.py"), "--engine", str(ENGINE),
                    "--data", str(cls.data), "--workspace", str(cls.workspace)]
@@ -99,6 +117,11 @@ class CliTests(unittest.TestCase):
         self.assertIn("codex", settings["agent_cli"]["choices"])
         full = self.cli("schema")
         self.assertEqual(set(full["steps"]), set("123456"))
+        self.assertEqual({section for section, fields in full["settings"].items() if "agent_effort" in fields},
+                         {"step1", "step4", "step5", "step6"})
+        self.assertEqual(settings["agent_effort"]["type"], "string")
+        self.assertEqual(settings["agent_effort"]["default"], "")
+        self.assertNotIn("choices", settings["agent_effort"])
         for step in full["steps"].values():
             self.assertEqual(set(step["modes"]), set(step["mode_details"]))
         self.assertEqual(set(visuals["steps"]["4"]["job_input_details"]),
@@ -107,6 +130,26 @@ class CliTests(unittest.TestCase):
             self.assertTrue(all("description" in field for field in fields.values()))
         self.assertEqual(full["settings"]["step6"]["cover_image_model"]["recommended_by_provider"]["doubao"][0],
                          "doubao-seedream-5-5-261028")
+
+    def test_image_provider_switches_for_stills_and_covers(self):
+        project = self.cli("project", "create", "Image provider switches")["id"]
+        fields = (("step4", "image_"), ("step6", "cover_image_"))
+        def switch(server, expected, explicit=None):
+            patch = {section: {prefix + "server": server} for section, prefix in fields}
+            if explicit:
+                for section, prefix in fields:
+                    patch[section][prefix + "model"] = explicit
+            self.cli("config", project, "--set", "-", body=patch)
+            saved = self.cli("config", project)["settings"]
+            for section, prefix in fields:
+                self.assertEqual(saved[section][prefix + "server"], server)
+                self.assertEqual(saved[section][prefix + "model"], expected)
+
+        for server in ("google", "google_adc"):
+            switch("doubao", "doubao-seedream-5-5-261028")
+            switch(server, "gemini-nano-banana-3")
+        switch("google", "gemini-3-pro-image", explicit="gemini-3-pro-image")
+        switch("google_adc", "gemini-3-pro-image")
 
     def test_project_and_run_overrides_have_distinct_scope(self):
         created = self.cli("project", "create", "CLI test 项目", "--params", "-", body={
@@ -269,3 +312,101 @@ class CliTests(unittest.TestCase):
                           "--instructions", "INVALID_TEST_MANUSCRIPT", "--wait", body=params, code=1)
         self.assertIn("valid manuscript", failed["result"]["message"])
         self.assertEqual(self.cli("content", id, "raw"), manuscript)
+
+    def test_effort_settings_do_not_outdate_existing_work(self):
+        id = self.cli("project", "create", "Effort settings")["id"]
+        before = self.cli("project", "status", id)["state"]["stale"]
+        saved = self.cli("config", id, "--set", "-", body={"step4": {"agent_effort": "future-tier"}})
+        self.assertEqual(saved["settings"]["step4"]["agent_effort"], "future-tier")
+        self.assertEqual(self.cli("project", "status", id)["state"]["stale"], before)
+        unset = self.cli("config", id, "--unset", "step4.agent_effort")
+        self.assertNotIn("agent_effort", unset["project_overrides"].get("step4", {}))
+        self.assertEqual(self.cli("project", "status", id)["state"]["stale"], before)
+        error = self.cli("config", id, "--set", "-", body={"step4": {"agent_effort": 3}}, code=1)
+        self.assertIn("agent_effort must be string", error["error"])
+        error = self.cli("step", "run", id, "voice", "--agent-effort", "high", code=1)
+        self.assertIn("does not use a local Agent", error["error"])
+
+    @unittest.skipIf(os.name == "nt", "The fixture executables are Unix launchers.")
+    def test_background_effort_reaches_selected_agents_without_changing_saved_settings(self):
+        created = self.cli("project", "create", "CLI effort delivery", "--params", "-", body={
+            "agents": {"default": "agy"}, "step1": {"agent_skill": "", "agent_cli": "claude", "agent_effort": "low"},
+        })
+        id, project = created["id"], Path(created["path"])
+        sessions = project / ".studio/agent"
+        single = ("step", "run", id, "writing")
+        batch = ("production", "run", id, "--steps", "writing", "--scope", "all")
+        message = '先写一篇短稿。\n保留 {大括号}、"引号" 和 $变量。'
+        common = ("--instructions", message, "--wait")
+        cases = [
+            (single, (), None, "claude", "low"),
+            (single, ("--params", "-", "--agent-effort", "high"), {"step1": {"agent_effort": "medium"}}, "claude", "high"),
+            (single, ("--agent-effort", ""), None, "claude", ""),
+            (single, ("--agent-model", "claude-model"), None, "claude", "low"),
+            (single, ("--agent", "codex", "--agent-model", "codex-model", "--agent-effort", "xhigh"), None, "codex", "xhigh"),
+            (batch, ("--params", "-"), {"step1": {"agent_cli": "", "agent_model": "agy-model", "agent_effort": "medium"}}, "agy", "medium"),
+            (batch, ("--params", "-"), {"step1": {"agent_cli": "codebuddy", "agent_model": "codebuddy-model", "agent_effort": "minimal"}}, "codebuddy", "minimal"),
+            (single, ("--agent-model", ""), None, "claude", "low"),
+        ]
+        for command, flags, params, agent, effort in cases:
+            with self.subTest(agent=agent, effort=effort):
+                before = set(sessions.glob("*/fixture-argv.json"))
+                run = self.cli(*command, *flags, *common, body=params)
+                self.assertEqual(run["configuration"]["agents"]["1"], agent)
+                self.assertEqual(run["configuration"]["settings"]["step1"]["agent_effort"], effort)
+                [file] = set(sessions.glob("*/fixture-argv.json")) - before
+                argv = json.loads(file.read_text())
+                model = run["configuration"]["settings"]["step1"].get("agent_model", "")
+                self.assertEqual(argv[argv.index("--model") + 1] if "--model" in argv else "", model)
+                launch = json.loads(file.with_name("launch.json").read_text())
+                self.assertEqual(launch["first_message"], message)
+                self.assertNotIn(message, file.with_name("context.md").read_text())
+                if agent == "codex":
+                    self.assertEqual(argv[argv.index("-c") + 1], 'model_reasoning_effort="xhigh"')
+                    self.assertEqual(argv[-2:], ["--", message])
+                else:
+                    self.assertEqual(argv[argv.index("--print") + 1], message)
+                    self.assertEqual([a for a in argv if a.startswith("--effort=")], [f"--effort={effort}"] if effort else [])
+        saved = self.cli("config", id)
+        self.assertEqual(saved["agents"]["1"], "claude")
+        self.assertEqual(saved["settings"]["step1"]["agent_effort"], "low")
+        manuscript = self.cli("content", id, "raw")
+        before = set(sessions.glob("*/claude-stderr.log"))
+        failure = self.cli(*single, "--agent-effort", "unsupported", *common, code=1)
+        [log] = set(sessions.glob("*/claude-stderr.log")) - before
+        self.assertIn("reasoning effort 'unsupported'", failure["result"]["message"])
+        self.assertIn(str(log), failure["result"]["message"])
+        self.assertIn("Unsupported effort for this model", log.read_text())
+        self.assertEqual(self.cli("content", id, "raw"), manuscript)
+
+    @unittest.skipIf(os.name == "nt", "The fixture executable is a Unix launcher.")
+    def test_motion_effort_rejection_keeps_logs_after_removing_failed_take(self):
+        created = self.cli("project", "create", "CLI motion effort", "--params", "-", body={
+            "global": {"opening_quote": False}, "step1": {"agent_skill": "", "agent_cli": "claude"},
+        })
+        id, project = created["id"], Path(created["path"])
+        self.cli("step", "run", id, "writing", "--instructions", "Write a manuscript.", "--wait")
+        self.cli("step", "run", id, "segments", "--wait")
+        self.cli("content", id, "summary", "--file", "-", "--expected-hash", "", body={"summary": "Test direction"})
+        with wave.open(str(project / "voice/voice_1.wav"), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\0\0" * 16000)
+
+        message = "做一个简短动画。\n\n保持旁白时间轴。"
+        brief = project / "motion-feedback.txt"
+        brief.write_text(message, encoding="utf-8")
+        failure = self.cli("step", "run", id, "visuals", "--mode", "segments", "--segments", "1",
+                           "--job", "-", "--agent", "claude", "--agent-effort", "unsupported",
+                           "--instructions-file", str(brief), "--wait",
+                           body={"visualizer": "hf"}, code=1)
+        sessions = project / ".studio/agent"
+        [manifest] = [file for file in sessions.glob("*/launch.json") if json.loads(file.read_text())["step"] == "4"]
+        launch = json.loads(manifest.read_text())
+        self.assertEqual(launch["agent_effort"], "unsupported")
+        self.assertEqual(launch["first_message"], message)
+        argv = json.loads(manifest.with_name("fixture-argv.json").read_text())
+        self.assertEqual(argv[argv.index("--print") + 1], message)
+        self.assertFalse(Path(launch["cwd"]).exists())
+        log = manifest.with_name("claude-stderr.log")
+        self.assertIn(str(log), failure["result"]["message"])
+        self.assertIn("Unsupported effort for this model", log.read_text())

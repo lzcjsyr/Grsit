@@ -106,6 +106,8 @@ Run `grist schema STEP` for the settings and their library groups. Run `grist li
 
 Run `grist assets list PROJECT --absolute` to locate saved text, audio, visuals, exports, covers, and available design previews. To judge a preset visually, render a test segment or cover and open the reported file. See the resource-to-setting table and workflow in `grist guide`. [CLI guide](../backend/cli-guide.md)
 
+Use `--agent-effort LEVEL` on a single background step or `step1.agent_effort`, `step4.agent_effort`, `step5.agent_effort`, and `step6.agent_effort` in a settings file. Grist forwards the selected Agent's native level. An empty value uses that Agent's local default. Saved values apply to later background jobs, including desktop Auto production. They take effect when an Agent session starts, so existing artifacts stay current. If an Agent fails, the result links to the session logs. [Agent and effort selection](../backend/cli-guide.md#选择-agent-和思考强度)
+
 In single-step Agent Assembly and HTML Covers runs, `--instructions` or `--instructions-file` sends a task-specific brief to the Agent. Add `--revise` to work in a copy of the latest saved edit or design. Use a temporary `--params` file to choose cover aspect ratios and candidate count. The previous video remains available in revision history, and new cover renders join the existing candidates. [CLI revision workflow](../backend/cli-guide.md#按意见修订剪辑和封面)
 
 **Generate** preserves a revision; its dialog links to Auto production to update the later steps in one run. Generated outputs, review markers, settings, and revision history persist.

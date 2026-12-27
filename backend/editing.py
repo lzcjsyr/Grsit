@@ -22,8 +22,25 @@ def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
+def _write_text_if_changed(path, text):
+    target = Path(path)
+    try:
+        if target.is_file() and target.read_text(encoding='utf-8') == text:
+            return False
+    except OSError:
+        pass
+    temp = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
+    try:
+        temp.write_text(text, encoding='utf-8')
+        os.replace(temp, target)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    return True
+
+
 def write(path, value):
-    Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+    _write_text_if_changed(path, json.dumps(value, ensure_ascii=False, indent=2))
 
 
 def folder(project, edit):
@@ -138,10 +155,8 @@ def split_timing(found, work):
     shown = {**found, 'opening': part(found['opening'], 'opening'), 'segments': [part(s, s['index']) for s in found['segments']]}
     target = work / TIMING
     if lines:
-        # A revision's copy may share files with the earlier session: replace, never rewrite in place.
-        temp = target.with_name(TIMING + '.tmp')
-        temp.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-        temp.replace(target)
+        # A revision's copy is independent; avoid bumping mtime when word timings did not change.
+        _write_text_if_changed(target, '\n'.join(lines) + '\n')
     else:
         target.unlink(missing_ok=True)
     shown['word_timing'] = TIMING if lines else None
@@ -177,7 +192,9 @@ def template_values(found, skill, work, delivery, revise, automatic=False, direc
         session = (
             "修改上一次的合成。工作目录里是上一次的文件和成片，动手前先看相关文件。"
             "只改 BGM 或配乐音量且已有分片时，保留原时间轴、口播、音效、画面和字幕，"
-            "按原时长重混 build/audio.wav，再直接调用 core.infra.motion.assembly.compose 交付，跳过样片和画面渲染"
+            "按原时长重混 build/audio.wav，再直接调用 core.infra.motion.assembly.compose 交付，跳过样片和画面渲染；"
+            "只改外部 ASS 字幕时，直接更新 build/captions.ass（及可选 build/captions.srt）并调用 compose 交付，跳过样片和 render_clips；"
+            "局部修改画面时，只改受影响的场景后调用 render_clips 和 compose，未变分片会按内容签名自动复用"
         )
     if automatic and revise and not directed:
         session = "继续上一次未完成的自动合成。先检查已保存的片段、字幕、音频和日志，复用已验证的产物，只补缺失或失败部分，独立完成到交付，不等待用户确认"
@@ -196,12 +213,13 @@ def prepare(studio, project, settings, session, revise=False, automatic=False, d
     skill = studio.library.item('assembly_skills', style)
     work = project / ROOT / session
     previous = studio.state(project).get('assembly_edit')
+    from core.infra.motion.runtime import copy_file_cow, prepare_assets
     if revise and previous and folder(project, previous).is_dir():
-        # A revision can modify any of its files, including cached renders.
-        shutil.copytree(folder(project, previous), work)
+        # A revision can modify any of its files, including cached renders; use CoW clone when
+        # available (independent inode, never hardlink) and fall back to normal file copy.
+        shutil.copytree(folder(project, previous), work, copy_function=copy_file_cow)
     work.mkdir(parents=True, exist_ok=True)
     write(work / 'materials.json', split_timing(found, work))
-    from core.infra.motion.runtime import prepare_assets
     prepare_assets(work)
     # Remove the app-owned legacy wrapper only in this new session's copy.
     (work / 'studio_render.py').unlink(missing_ok=True)

@@ -37,15 +37,16 @@ export const languageModelChoices = Object.keys(languageModels).map((id) => ({
 }));
 // Each image service only accepts its own models; `model` is the one to switch to.
 export const seedreamModels = ["doubao-seedream-5-5-261028"];
-export const geminiImageModels = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"];
+export const geminiImageModels = ["gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image"];
+export const adcImageModels = [...geminiImageModels];
 export const imageModelChoices = (server: string): string[] =>
-  server === "doubao" ? seedreamModels : ["google", "google_adc"].includes(server) ? geminiImageModels : [];
+  server === "doubao" ? seedreamModels : server === "google_adc" ? adcImageModels : server === "google" ? geminiImageModels : [];
 const doubao = { model: seedreamModels[0], fits: /doubao|seedream/i };
-const google = { model: "gemini-3.1-flash-image", fits: /gemini|imagen/i };
+const google = { model: geminiImageModels[0], fits: /gemini|imagen/i };
 export const imageServiceChoices = [
   { id: "doubao", label: "Volcengine Seedream (Doubao)", ...doubao },
   { id: "google", label: "Google (API key)", ...google },
-  { id: "google_adc", label: "Google Cloud login (ADC)", ...google },
+  { id: "google_adc", label: "Google Cloud login (ADC)", model: adcImageModels[0], fits: google.fits },
 ];
 /** Whether an image model belongs to the service (unknown services are not judged). */
 export const imageModelFits = (server: string, model: string) =>
