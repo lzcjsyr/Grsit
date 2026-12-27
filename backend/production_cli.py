@@ -30,6 +30,7 @@ _ENUMS = {
     "step2.split_mode": ["manual", "punctuation"],
     "step3.tts_provider": ["bytedance", "voxcpm2"],
     "step5.assembly_method": ["standard", "agent"],
+    "step5.composer_backend": ["moviepy", "ffmpeg"],
     "step5.video_bitrate_mode": ["auto", "quality"],
     "step5.video_material_longer_than_audio_mode": ["crop", "compress"],
     "step5.transition_style": ["crossfade", "fade_white", "fade_black", "wipe_left", "wipe_right",
@@ -57,7 +58,7 @@ JOB_INPUTS = {
     "2": {},
     "3": {"indices": "array", "opening": "boolean"},
     "4": {"mode": "string", "indices": "array", "opening": "boolean", "batch": "string",
-          "take": "string", "visualizer": "string"},
+          "take": "string", "visualizer": "string", "instructions": "string"},
     "5": {"mode": "string", "revise": "boolean", "instructions": "string"},
     "6": {"mode": "string", "revise": "boolean", "instructions": "string"},
 }
@@ -79,7 +80,7 @@ MODE_DETAILS = {
 }
 
 INPUT_DETAILS = {
-    "instructions": "Task brief. Required for direct writing. In Agent Assembly or Covers, use with revise to request specific changes.",
+    "instructions": "First user message for an Agent. Required for direct writing. In Agent Assembly or Covers, use with revise to request specific changes.",
     "indices": "1-based segment indices. For opening-only voice or segments work, pass [] and opening=true.",
     "opening": "For voice, true refreshes an enabled opening; false skips it for a direct CLI job. For visuals, use with batch=selected.",
     "batch": "Visuals only. all and missing select targets automatically; selected requires indices. Use all or missing with static.",
@@ -108,6 +109,7 @@ FIELD_DETAILS = {
     "max_lines": "Maximum lines of opening text or subtitles, depending on the section.",
     "max_chars_per_line": "Character target per opening or subtitle line.",
     "video_bitrate_mode": "Standard assembly encoder quality strategy.",
+    "composer_backend": "Standard assembly composition backend: legacy moviepy or multi-threaded ffmpeg.",
     "enable_subtitles": "Include subtitles in the export.",
     "bgm_normalize_loudness": "Normalize the background track before mixing.",
     "audio_ducking_enabled": "Lower the background track while narration is playing.",
@@ -218,7 +220,7 @@ def fields(studio):
     defaults = studio.defaults()
     defaults.setdefault("step1", {}).setdefault("writing_mode", "direct")
     for number in _AGENT_STEPS:
-        defaults.setdefault(f"step{number}", {}).update(agent_cli="", agent_model="")
+        defaults.setdefault(f"step{number}", {}).update(agent_cli="", agent_model="", agent_effort="")
     specs = {}
     for section, values in defaults.items():
         specs[section] = {}
@@ -236,7 +238,10 @@ def fields(studio):
                 spec["choices"] = ["", *NAMES]
                 spec["description"] = "Empty or null inherits agents.default."
             elif key == "agent_model":
-                spec["description"] = "Codex CLI model for unattended execution; empty uses its local default."
+                spec["description"] = "Native model ID for the selected Agent in background jobs. Empty uses the Agent's local default."
+            elif key == "agent_effort":
+                spec["description"] = ("Native reasoning level for the selected Agent and model in background jobs. "
+                                       "Empty uses the Agent's local default. See grist guide for selection.")
             elif key == "llm_server":
                 spec["choices"] = Config.SUPPORTED_LLM_SERVERS
             elif key in {"image_server", "cover_image_server"}:
@@ -320,9 +325,15 @@ def validate_settings(studio, patch, current=None):
     for section, provider, model in (("step4", "image_server", "image_model"),
                                      ("step6", "cover_image_server", "cover_image_model")):
         values = patch.get(section, {})
-        if values.get(provider) == "doubao" and model not in values and (
-                (current or {}).get(section, {}).get(provider) != "doubao"):
-            values[model] = Config.RECOMMENDED_MODELS["image"]["doubao"][0]
+        server = values.get(provider)
+        if not server or model in values:
+            continue
+        # Match the GUI: retain compatible models across Google auth modes.
+        previous = (current or {}).get(section, {})
+        try:
+            Config.validate_model_provider_pair("image", server, previous.get(model))
+        except ValueError:
+            values[model] = Config.RECOMMENDED_MODELS["image"][server][0]
     return patch
 
 
@@ -376,6 +387,8 @@ def start_action(studio, project_id, body):
     if args.get("mode") is not None and args["mode"] not in STEPS[step]["modes"]:
         raise ValueError(f"Invalid mode for step {step}.")
     if step == "4":
+        if "instructions" in args and (args.get("mode") not in {None, "segments"} or body.get("pipeline")):
+            raise ValueError("Use visuals segments mode without --missing to send instructions to a Motion Agent.")
         if args.get("batch") is not None and args.get("mode") not in {None, "segments", "static"}:
             raise ValueError("Use batch only in visuals segments or static mode.")
         if "take" in args and (args.get("mode") != "render" or len(args.get("indices", [])) != 1):

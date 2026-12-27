@@ -2691,7 +2691,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                       </p>
                       <ul className="manage-names">
                         {removeTargets.slice(0, 5).map((id) => (
-                          <li key={id}>{projects.find((p) => p.id === id)?.source_name || id}</li>
+                          <li key={id}>{folderName(projects.find((p) => p.id === id)?.path) || id}</li>
                         ))}
                         {removeTargets.length > 5 && (
                           <li className="small-muted">{t("and {count} more", { count: removeTargets.length - 5 })}</li>
@@ -2721,7 +2721,7 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                           {projects.map((p) => (
                             <li key={p.id} className="manage-row">
                               <div className="manage-row-text" title={p.path}>
-                                <strong>{p.source_name}</strong>
+                                <strong>{folderName(p.path)}</strong>
                                 <small>
                                   {t("{count} segments", { count: p.segments })} · {folderTail(p.path, 2) || folderName(p.path)}
                                 </small>
@@ -2729,8 +2729,8 @@ export default function ProjectWorkspace({ tab, active, onStatus, onSaver, onOpe
                               {p.id === detail?.id && <span className="manage-current">{t("Current")}</span>}
                               <button
                                 className="icon-button danger"
-                                aria-label={t("Remove {name}", { name: p.source_name })}
-                                title={t("Remove {name}", { name: p.source_name })}
+                                aria-label={t("Remove {name}", { name: folderName(p.path) })}
+                                title={t("Remove {name}", { name: folderName(p.path) })}
                                 disabled={busy}
                                 onClick={() => {
                                   setRemoveFiles(false);

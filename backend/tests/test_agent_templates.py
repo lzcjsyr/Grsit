@@ -66,7 +66,7 @@ class AgentTemplateTests(unittest.TestCase):
         launch=self.launch('6');prompt=Path(launch['context']).read_text()
         rules=self.studio.library.prompt('agent_rules.md','rules',task_file=Path(launch['task'])).strip()
         self.assertTrue(prompt.startswith(rules))
-        for text in ['Cover','Subtitle','cover_320x320_1.html：320×320',launch['cwd']]:self.assertIn(text,prompt)
+        for text in ['Cover','Subtitle','Template QA summary','cover_320x320_1.html：320×320',launch['cwd']]:self.assertIn(text,prompt)
         self.assertNotIn('{',prompt.replace('{{','').split('importmap')[0])
 
     def test_production_mode_rules_are_in_the_system_prompt_for_assembly_and_covers(self):

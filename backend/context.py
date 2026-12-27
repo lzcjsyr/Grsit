@@ -25,7 +25,9 @@ def prepare(studio, project, body, *, state=None):
     from core.infra.ai.task_context import write_task_context
     library = studio.library
     part = lambda name, section, **values: library.prompt(name, section, **values).strip()
-    instructions = body.get("instructions", "").strip()
+    instructions = body.get("instructions", "")
+    first_message = instructions if body.get("headless") and instructions.strip() else ""
+    instructions = instructions.strip()
     direct = False
     if step == "1":
         options = studio.writing_options(state)
@@ -52,7 +54,7 @@ def prepare(studio, project, body, *, state=None):
             source=f"本次选题和角度已确定。只读简报位于 {brief_path}，请开始写稿。" if brief else
                    (part(name, "direct") if direct else part(name, "source", input_file=source)),
             skill=part(name, "skill", skill_path=skill) if skill else part(name, "no_skill"),
-            extra_requirements=instructions or "无",
+            extra_requirements="见首条用户消息。" if first_message else (instructions or "无"),
             output_json=manuscript, project_dir=cwd, text_dir=text_dir,
             opening_quote_state="已启用" if settings.get("global", {}).get("opening_quote", True) else "已禁用")
         if body.get("headless"):
@@ -95,13 +97,16 @@ def prepare(studio, project, body, *, state=None):
         design = covers.prepare(project, settings, session, state.get("cover_design") if body.get("revise") else None, copy=(title, subtitle))
         cwd = project / design["folder"]
         scope = "Covers · HTML / Three.js"
-        summary = read_json(project / "text/mini_summary.json", {})
+        summary_data = read_json(project / "text/mini_summary.json", {})
+        summary = summary_data.get("summary") if isinstance(summary_data, dict) else None
+        summary = summary.strip() if isinstance(summary, str) else ""
         manuscript = project / ("text/raw.json" if raw.get("content") else "text/script.json")
         payload = {"title": title, "subtitle": subtitle, "source": raw.get("source_name", ""),
-                   "summary": summary.get("summary", ""), "manuscript_path": str(manuscript),
+                   "summary": summary, "manuscript_path": str(manuscript),
                    "style_id": style['id'], "style": style['value'], "entries": design["entries"]}
         (cwd / "studio-payload.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         prompt = library.prompt("step6_cover_agent.md", title=title, subtitle=subtitle, design_dir=cwd,
+            summary=summary or "（暂无摘要）",
             covers="\n".join(f"- {e['html']}：{e['width']}×{e['height']}" for e in design["entries"]))
         launch_design = design
         task = dict(inputs=[cwd/'studio-payload.json', cwd/'design.json', manuscript], optional_inputs=[manuscript], writable=[cwd],
@@ -173,7 +178,7 @@ def prepare(studio, project, body, *, state=None):
                 prompt += "以工作目录中的上一版副本为起点，按下列意见修改，保留与修改无关的内容。\n"
                 if step == "6":
                     prompt += "修改范围以封面清单中的候选为准。\n"
-            prompt += "\n" + instructions
+            prompt += "\n" + ("具体要求见首条用户消息。" if first_message else instructions)
         if body.get("headless"):
             prompt += "\n\n" + part("agent_rules.md", "automatic")
             if step == "6":
@@ -200,8 +205,12 @@ def prepare(studio, project, body, *, state=None):
     launch = {"id": session, "project": studio.project_id(project), "step": step,
               "agent": agent, "cwd": str(cwd), "context": str(prompt_path),
               "task": str(task_path), "context_chars": len(prompt), "scope": scope}
-    if agent == "codex" and (model := settings.get(f"step{step}", {}).get("agent_model")):
+    if first_message:
+        launch["first_message"] = first_message
+    if body.get("headless") and (model := settings.get(f"step{step}", {}).get("agent_model")):
         launch["agent_model"] = model
+    if body.get("headless") and (effort := settings.get(f"step{step}", {}).get("agent_effort")):
+        launch["agent_effort"] = effort
     if deferred_render:
         launch["deferred_render"] = True
     if step == "1" and body.get("headless"):
@@ -212,7 +221,7 @@ def prepare(studio, project, body, *, state=None):
         launch["project_dir"] = str(project.resolve())
     if step == "6":
         launch["cover_design"] = launch_design
-    if agent == "agy" and step in {"5", "6"}:
+    if agent == "agy" and (step in {"5", "6"} or first_message):
         prepare_workspace_agent(step, cwd, prompt)
     # Keep the prompt in a file for history; no API credentials are written here.
     (context_dir / "launch.json").write_text(json.dumps(launch, ensure_ascii=False, indent=2), encoding="utf-8")

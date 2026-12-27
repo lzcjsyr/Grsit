@@ -34,7 +34,7 @@ from core.domain.summarizer import generate_description_summary, process_raw_to_
 from core.infra.ai.tts_client import text_to_audio_bytedance
 from core.infra.project_paths import ProjectPaths
 from core.prompts import OPENING_BG_PROMPT_TEMPLATE
-from core.shared import load_json_file, logger
+from core.shared import FileProcessingError, load_json_file, logger
 
 SEGMENT_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 SEGMENT_VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".m4v")
@@ -665,6 +665,8 @@ def _run_cover_generation(
     cover_image_count: int,
     script_data: Optional[Dict[str, Any]],
     raw_data: Optional[Dict[str, Any]] = None,
+    *,
+    summary: str = "",
 ) -> Dict[str, Any]:
     if not script_data and not raw_data:
         raise ValueError("缺少脚本或原始数据")
@@ -705,6 +707,7 @@ def _run_cover_generation(
         max(1, int(cover_image_count or 1)),
         cover_title,
         cover_subtitle,
+        summary=summary,
     )
 
 
@@ -725,6 +728,15 @@ def run_step_6(
         return {"success": False, "message": "raw.json 加载失败"}
 
     script_data = load_json_file(paths.script_json()) if os.path.exists(paths.script_json()) else None
+    summary = ""
+    summary_path = paths.mini_summary_json()
+    if os.path.isfile(summary_path):
+        try:
+            summary_data = load_json_file(summary_path)
+        except FileProcessingError:
+            summary_data = None
+        if isinstance(summary_data, dict) and isinstance(summary_data.get("summary"), str):
+            summary = summary_data["summary"].strip()
 
     # 可一次生成多个尺寸（预设 key 或 WxH），每个尺寸各生成 cover_image_count 张。
     sizes = [cover_image_size] if isinstance(cover_image_size, str) or not cover_image_size else list(dict.fromkeys(cover_image_size))
@@ -743,6 +755,7 @@ def run_step_6(
                 cover_image_count,
                 script_data,
                 raw_data,
+                summary=summary,
             )
         except Exception as exc:
             failures.append(f"{size}: {exc}" if len(sizes) > 1 else str(exc))

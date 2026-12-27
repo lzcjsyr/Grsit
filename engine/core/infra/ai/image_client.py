@@ -135,6 +135,7 @@ def generate_cover_images(
     count: int,
     cover_title: str,
     cover_subtitle: str,
+    summary: str = "",
 ) -> Dict[str, Any]:
     """生成封面图像，保存到项目根目录，文件名 cover_MMSS.png。"""
     try:
@@ -147,6 +148,7 @@ def generate_cover_images(
             cover_title=cover_title,
             cover_subtitle=cover_subtitle,
             style_block=style_text,
+            summary=summary or "（暂无摘要）",
         )
 
         generated_paths: List[str] = []

@@ -49,7 +49,7 @@ grist assets list PROJECT --absolute
 | 5 `assembly` | 需要口播和画面。`standard` 拼接当前素材，`agent` 按技能设计剪辑。检查口播时序、手机端字幕、配乐和导出尺寸。启用 `three_by_four.enabled` 时生成贴片版，单独补做用 `--mode three_by_four`，需要已有母版。用 `music` 列出曲目或加 `--import PATH` 导入。 |
 | 6 `covers` | 先核对封面文案、缩略图可读性和尺寸。`api` 调用图像服务，`agent` 生成 HTML 后渲染 PNG，`cover_render` 重渲完整的已有设计，要求文案、风格和尺寸与设计一致。 |
 
-所有行中的命令均以 `grist` 开头。单步通用格式是 `grist step run PROJECT STEP --wait`，STEP 可用数字或上表名称。Codex 后台负责创作动画、剪辑清单或封面源码，Grist 内置渲染器负责渲染和验证。
+所有行中的命令均以 `grist` 开头。单步通用格式是 `grist step run PROJECT STEP --wait`，STEP 可用数字或上表名称。选定的 Agent 在后台创作动画、剪辑或封面源码，Grist 内置渲染器负责渲染和验证。
 
 导入文稿的最小示例。四个文案候选字段都是字符串数组。启用开场时填写独立金句，正文无需重复：
 
@@ -71,15 +71,48 @@ grist assets list PROJECT --absolute
 - 设置按分组传入 JSON，例如 `{"agents":{"default":"codex"},"step4":{"image_style_preset":"style02"},"step6":{"cover_image_count":1}}`。内置及设备偏好、项目设置、本次 `--params` 依次覆盖。用 `config PROJECT --set FILE` 保存覆盖，用 `--unset SECTION.FIELD` 恢复继承。覆盖以字段为单位，字典字段整项替换。
 - `--job` 传当次任务参数，例如分段索引，显式参数如 `--mode`、`--segments` 优先。索引从 1 开始。`visuals --segments 1,3` 自动选中这些段，`--batch missing` 只找缺素材的画面。`--missing` 用单步规划器找缺失和过期工作，可搭配设置和写作简报。试验新风格时，显式选择段落或用 `--scope all` 重做已有素材。
 - 在所选段里加 `--opening` 可同时生成已启用的开场背景，单独生成开场背景用 `visuals --mode opening`。配音用 `--opening` 强制更新已启用的开场，用 `--no-opening` 跳过开场。仅重录开场时传 `--job` JSON `{"indices":[],"opening":true}`。
-- 各 Agent 步骤可在对应设置分组覆盖 `agent_cli`，空字符串或 `null` 继承 `agents.default`。Codex 后台模型可用 `agent_model` 设置，单步也可用 `--agent codex --agent-model gpt-6.2-astra`。
+- 各 Agent 步骤可在对应设置分组覆盖 `agent_cli`，空字符串或 `null` 继承 `agents.default`。单步的 `--agent`、`--agent-model` 和 `--agent-effort` 优先于 `--params` 中对应的字段。
+
+## 选择 Agent 和思考强度
+
+`grist step run` 的 `--agent`、`--agent-model MODEL` 和 `--agent-effort LEVEL` 适用于后台写作（第 1 步）、动画生成（第 4 步）、Agent 剪辑（第 5 步）和 HTML 封面设计（第 6 步）。省略 `--agent` 时沿用该步骤生效的 Agent。模型和思考强度使用所选 Agent 的原生值，可以用空字符串清除本次覆盖，也可以在项目设置里保存 `agent_model` 和 `agent_effort`。
+
+```sh
+grist step run PROJECT writing --agent codex --agent-model gpt-6.2-astra \
+  --agent-effort high --instructions-file brief.md --wait
+grist step run PROJECT covers --mode agent --agent agy --agent-effort medium --wait
+```
+
+档位使用各 Agent 的原生名称。同名档位由各自的模型解释，可用值取决于本机 CLI 版本和所选模型。想先做试样，可以从该模型支持的 `medium` 开始，再用同样的输入比较 `high` 的效果和耗时。`grist agent AGENT` 可查看 Grist 找到的 CLI 路径和版本。
+
+| Agent | 怎么查档位 | 档位示例 |
+| --- | --- | --- |
+| Codex (`codex`) | 用 `codex debug models --bundled` 查看本机自带模型目录中目标模型的 `supported_reasoning_levels`。 | `gpt-6.2-astra` 支持 `high`、`xhigh` 等。 |
+| Claude Code (`claude`) | 查看 `claude --help` 的 `--effort`，并确认当前模型支持所选档位。 | `low`、`medium`、`high` |
+| AGY (`agy`) | 查看 `agy --help` 的 `--effort`，并确认当前模型支持所选档位。 | `low`、`medium`、`high` |
+| CodeBuddy Code (`codebuddy`) | 查看 `codebuddy --help` 的 `--effort`，并确认当前模型支持所选档位。 | `minimal`、`low`、`medium`、`high` |
+
+批量生产在 `--params` 中按步骤指定 `agent_effort`。例如把下方保存为 `agent-settings.json`。给剪辑和封面选择 `agent` 模式后，运行 `grist production run PROJECT --steps assembly,covers --params agent-settings.json --wait`。
+
+```json
+{
+  "step5": {"assembly_method": "agent", "agent_cli": "codex", "agent_effort": "high"},
+  "step6": {"cover_method": "agent", "agent_cli": "agy", "agent_effort": "medium"}
+}
+```
+
+用 `grist config PROJECT --set agent-settings.json` 可保存项目选择，供后续后台任务使用。用 `grist config PROJECT` 核对已保存的设置和各步选中的 Agent。用 `grist config PROJECT --unset step5.agent_effort` 删除项目覆盖。换 Agent 时，可以同时给出它支持的档位，或用 `--agent-effort ''`（JSON 中为 `"agent_effort": ""`）在本次运行中清除已保存的档位，交由该 CLI 使用自己的默认值。
+
+思考强度在启动 Agent 时生效。仅调整档位会保留已有成果和补缺计划，若要用新档位重做，请运行具体步骤，或在批量执行时加 `--scope all`。若 CLI 拒绝所选档位，失败消息会给出已请求的档位和 Agent 日志路径，可在 `*-stderr.log` 或会话日志里查看原因，再按本机版本和模型调整后重试。
 
 ## 按意见修订剪辑和封面
 
-`grist step run` 的第 5、6 步在 `--mode agent` 下接受 `--instructions TEXT` 或 `--instructions-file FILE`。两者择一，文件用 UTF-8，`-` 表示标准输入。加 `--revise` 时，Agent 在最近一次剪辑工作目录或已保存的 HTML 设计的副本上修改。首次创作也可以传任务要求，只需省略 `--revise`。定向修订用单步直接执行，`production plan/run` 的 `--instructions` 仍用于写作。
+`--instructions TEXT` 或 `--instructions-file FILE` 会把内容作为 Agent 的首条用户消息。两者择一，文件用 UTF-8，`-` 表示标准输入。单步命令支持写作、选中的 Motion 片段，以及 `--mode agent` 下的剪辑和封面。剪辑或封面加 `--revise` 会在上一版工作目录的副本中修改。首次创作省略 `--revise`。批量生产的 `--instructions` 用于写作。
 
 ```sh
 grist step run PROJECT assembly --mode agent --agent codex --revise \
-  --instructions '只放大开场字幕，保留旁白、配乐和时间轴' --wait
+  --agent-model gpt-6.2-astra --agent-effort high \
+  --instructions '全部章节的转场音都用 whoosh.wav' --wait
 
 printf '%s\n' '{"step6":{"cover_image_size_keys":["3:4"],"cover_image_count":1}}' > cover-3x4.json
 grist step run PROJECT covers --mode agent --agent codex --revise \

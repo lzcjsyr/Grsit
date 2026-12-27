@@ -11,6 +11,7 @@ import VoicePicker from "./VoicePicker";
 import { VoiceFields } from "./StepControls";
 import { VoiceSource } from "./VoiceSource";
 import LocalAgentsPanel from "./LocalAgentsPanel";
+import { useDialogFocus } from "./useDialogFocus";
 import { agentNames } from "../agents";
 
 export default function SettingsPanel({
@@ -37,6 +38,7 @@ export default function SettingsPanel({
   onVoiceReference: (detail: Detail) => void;
 }) {
   const uid = useId();
+  const dialog = useDialogFocus();
   const { t, locale, setLocale } = useI18n();
   const [settings, setSettings] = useState<Settings>(() => {
     const m = structuredClone(bootstrap?.defaults || {});
@@ -150,10 +152,12 @@ export default function SettingsPanel({
   return (
     <div className="modal-backdrop">
       <section
+        ref={dialog}
         className={"modal settings-modal" + (tab === "library" ? " with-library" : "")}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${uid}-settings-title`}
+        tabIndex={-1}
       >
         <div className="modal-heading">
           <h2 id={`${uid}-settings-title`}>{t("Settings")}</h2>
@@ -167,7 +171,7 @@ export default function SettingsPanel({
         </div>
         <div className="settings-language">
           <div>
-            <span id={`${uid}-interface-language-label`} className="settings-language-label">{t("Language")}</span>
+            <span className="settings-language-label">{t("Language")}</span>
             <p className="small-muted">
               {t(
                 "Changes apply immediately and are remembered on this computer.",
@@ -230,7 +234,7 @@ export default function SettingsPanel({
             onClick={() => setTab("library")}>{t("Skills & templates")}</button>
         </div>
         {libraryNotice && <p className="library-message" role="status">{t(libraryNotice)}</p>}
-        {tab === "library" && <div id={`${uid}-library-settings-panel`} className="library-settings-panel" role="tabpanel" aria-labelledby={`${uid}-library-settings-tab`}>
+        {tab === "library" && <div className="settings-library-pane" id={`${uid}-library-settings-panel`} role="tabpanel" aria-labelledby={`${uid}-library-settings-tab`}>
           <LibraryPanel embedded initialGroup={libraryTarget.group} initialId={libraryTarget.id}
             onDirtyChange={setLibraryDirty} onChanged={onLibraryChanged}
             onClose={() => leaveLibrary(() => setTab("production"))}

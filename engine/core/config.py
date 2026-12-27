@@ -65,6 +65,7 @@ LLM_SERVER_STEP4: str = ""
 LLM_MODEL_STEP4: str = ""
 
 VIDEO_SIZE: str = ""
+COMPOSER_BACKEND: str = "ffmpeg"
 VIDEO_OUTPUT_FPS: int = 0
 VIDEO_BITRATE_MODE: str = ""
 VIDEO_QUALITY_LEVEL: int = 0
@@ -181,6 +182,7 @@ _YAML_SCHEMA: Dict[str, Dict[str, str]] = {
         "llm_model": "LLM_MODEL_STEP4",
     },
     "step5": {
+        "composer_backend": "COMPOSER_BACKEND",
         "video_size": "VIDEO_SIZE",
         "video_output_fps": "VIDEO_OUTPUT_FPS",
         "video_bitrate_mode": "VIDEO_BITRATE_MODE",
@@ -427,12 +429,14 @@ class Config:
         "image": {
             "doubao": ["doubao-seedream-5-5-261028"],
             "google": [
+                "gemini-nano-banana-3",
                 "gemini-3.1-flash-image",
                 "gemini-3-pro-image",
                 "gemini-3.1-flash-lite-image",
                 "gemini-nano-banana-2.1",
             ],
             "google_adc": [
+                "gemini-nano-banana-3",
                 "gemini-3.1-flash-image",
                 "gemini-3-pro-image",
                 "gemini-3.1-flash-lite-image",

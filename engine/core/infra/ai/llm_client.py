@@ -239,7 +239,7 @@ def _google_thinking_level(types) -> Optional[str]:
 
 # Google 图像接口常因限流返回 429：至少重试 5 次，等待约 5→10→20→40→60 秒。
 @retry_on_failure(max_retries=5, delay=5.0)
-def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image", use_adc=False):
+def text_to_image_google(prompt, size="1024x1024", model="gemini-nano-banana-3", use_adc=False):
     aspect_ratio, image_size, mapped_dims = _map_custom_size_to_google(size, model)
     if not _parse_wxh_size(size):
         logger.warning(f"Google图像尺寸格式无法解析: {size}，已回退到 {aspect_ratio}/{image_size}")
@@ -277,8 +277,6 @@ def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image
             )
         ]
         config_kwargs = dict(
-            temperature=1.0,
-            top_p=0.95,
             max_output_tokens=32768,
             response_modalities=["TEXT", "IMAGE"],
             safety_settings=[
@@ -293,6 +291,9 @@ def text_to_image_google(prompt, size="1024x1024", model="gemini-3.1-flash-image
                 output_mime_type="image/png",
             ),
         )
+        # Nano Banana 3 拒绝采样参数（"temperature is not supported for this model"）。
+        if "nano-banana-3" not in str(model).lower():
+            config_kwargs.update(temperature=1.0, top_p=0.95)
         thinking_level = _google_thinking_level(types)
         if thinking_level:
             config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)

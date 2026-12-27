@@ -92,10 +92,11 @@ step4:
   # - doubao：火山引擎 Seedream
   image_server: google_adc
   # 常用模型示例：
+  # - gemini-nano-banana-3
   # - gemini-3.1-flash-image
   # - doubao-seedream-5-5-261028
   # - doubao-seedream-4-0-250828
-  image_model: gemini-3.1-flash-image
+  image_model: gemini-nano-banana-3
   # 图像生成尺寸。建议与目标视频比例一致，例如 2560x1440 / 1920x1080 / 1080x1920。
   image_size: 2560x1440
   # 段落图像风格预设，见 core/prompts.py 的 IMAGE_STYLE_PRESETS。
@@ -128,6 +129,9 @@ motion_opening:
 # 步骤5：最终视频合成
 # =============================================================================
 step5:
+  # 合成引擎：ffmpeg（默认，多线程 PIL + 单次 FFmpeg 总装，支持快速音频重导）/ moviepy（兼容旧版回退）。
+  # 也可通过环境变量 GRIST_COMPOSER_BACKEND 覆盖（例如 GRIST_COMPOSER_BACKEND=moviepy）。
+  composer_backend: ffmpeg
   # 最终导出尺寸，可与 image_size 不同。
   video_size: 1280x720
   video_output_fps: 30
@@ -242,7 +246,7 @@ step6:
     "1:1": 2500x2500
   # 一次生成的封面尺寸（预设 key，可多选）：16:9 / 9:16 / 4:3 / 3:4 / 1:1
   cover_image_size_keys: ["16:9", "4:3", "3:4"]
-  cover_image_model: gemini-3.1-flash-image
+  cover_image_model: gemini-nano-banana-3
   # 可选：google / google_adc / doubao
   cover_image_server: google_adc
   # 封面风格预设，见 core/prompts.py 的 COVER_IMAGE_STYLE_PRESETS。

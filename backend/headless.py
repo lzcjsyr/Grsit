@@ -51,14 +51,29 @@ def stop_sessions(*processes):
         process.wait()
 
 
+def _cancel_media_operations():
+    import sys
+    media_ffmpeg = sys.modules.get("core.infra.media.ffmpeg")
+    if media_ffmpeg is not None:
+        cancel_fn = getattr(media_ffmpeg, "cancel_active_media_operations", None)
+        if callable(cancel_fn):
+            try:
+                cancel_fn()
+            except Exception:
+                pass
+
+
 def install_signal_handlers():
-    """Cancelling a job stops each separately supervised CLI, then ends the job at once: work still
-    queued in a thread pool must not start, and a thread waiting on a provider must not hold the exit."""
+    """Cancelling a job stops each separately supervised CLI and active FFmpeg/media
+    pipeline, then ends the job at once: work still queued in a thread pool must not
+    start, active encodes must never fall back to software, and a thread waiting on a
+    provider must not hold the exit."""
     def stop(signum, _frame):
         global _cancelled
         with _starting:
             _cancelled = True
             sessions = list(_running.values())
+        _cancel_media_operations()
         stop_sessions(*sessions)
         os._exit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
@@ -95,7 +110,8 @@ def run_agent(program, env, launch, prompt, max_turns, timeout, logs: Path):
         env = {**env, "GRIST_DEFER_RENDER": "1"}
     name = NAMES[agent]
     report = logs / f"{agent}-session.json"
-    with report.open("w", encoding="utf-8") as log, (logs / f"{agent}-stderr.log").open("w", encoding="utf-8") as errors:
+    stderr = logs / f"{agent}-stderr.log"
+    with report.open("w", encoding="utf-8") as log, stderr.open("w", encoding="utf-8") as errors:
         with _starting:
             if _cancelled:
                 raise ValueError("The job was stopped.")
@@ -129,6 +145,8 @@ def run_agent(program, env, launch, prompt, max_turns, timeout, logs: Path):
         # Codex writes JSONL events; the run finished only when a turn completed.
         session = codex_result(text)
     if code or not isinstance(session, dict) or (session.get("status") != "SUCCESS" if agent == "agy" else session.get("is_error")):
+        if effort := launch.get("agent_effort"):
+            raise ValueError(f"{name} did not finish. Requested reasoning effort {effort!r}. See {stderr} and {report}")
         raise ValueError(f"{name} did not finish. See {report}")
     return session
 
@@ -142,7 +160,8 @@ def run_session(request):
     program, env = discover(launch["agent"])
     action = {"1": "writing the manuscript", "5": "editing the video", "6": "designing the covers"}[step]
     print(f"{name} is {action}…", flush=True)
-    run_agent(program, env, launch, "请根据要求开始工作。", turns, timeout, Path(launch["context"]).parent)
+    run_agent(program, env, launch, launch.get("first_message") or "请根据要求开始工作。",
+              turns, timeout, Path(launch["context"]).parent)
     if step == "1":
         # The service validates the staged manuscript before publishing it.
         return {"success": True, "message": f"{name} finished writing."}

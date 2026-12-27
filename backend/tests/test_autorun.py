@@ -280,13 +280,17 @@ class AutoRunTests(unittest.TestCase):
         state = self.studio.state(self.p)
         state['settings']['step6'].pop('cover_method')
         self.studio.persist(self.p, state)
-        run = self.run_to_end(scope='all')
+        run = self.run_to_end(scope='all', settings={'step5': {'agent_effort': 'high'}, 'step6': {'agent_effort': 'medium'}})
         self.assertEqual(run['status'], 'succeeded', run)
         work = [(r['step'], r['mode']) for r in self.requests()][-4:]
         self.assertEqual(work, [('5', 'agent'), ('5', 'three_by_four'), ('6', 'agent'), ('6', 'cover_render')])
         detail = self.studio.detail(self.id)
         self.assertTrue(detail['assembly_edit']['delivered'])
         self.assertTrue(detail['cover_design']['complete'])
+        for key, level in [('assembly_edit', 'high'), ('cover_design', 'medium')]:
+            session = Path(detail[key]['folder']).name
+            launch = json.loads((self.p / '.studio/agent' / session / 'launch.json').read_text())
+            self.assertEqual(launch['agent_effort'], level)
         from PIL import Image
         rendered = [c for c in detail['covers'] if c.startswith('cover_640x360_1_')]
         sizes = []
@@ -335,7 +339,10 @@ class AutoRunTests(unittest.TestCase):
                 copied = self.p / latest[key]['folder']
                 self.assertNotEqual(str(copied), str(self.p / previous[key]['folder']))
                 prompt = (self.p / '.studio/agent' / copied.name / 'context.md').read_text(encoding='utf-8')
-                self.assertIn(note, prompt)
+                self.assertIn('首条用户消息', prompt)
+                self.assertNotIn(note, prompt)
+                launch = json.loads((self.p / '.studio/agent' / copied.name / 'launch.json').read_text())
+                self.assertEqual(launch['first_message'], note)
                 self.assertNotIn('只补缺失或失败部分', prompt)
                 if step == '5':
                     self.assertEqual((copied / 'keep.txt').read_text(), 'original edit')

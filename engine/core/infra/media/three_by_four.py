@@ -7,6 +7,7 @@ encoded master's actual dimensions.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import os
@@ -14,11 +15,24 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-from typing import Any, Mapping, Sequence, TextIO
+import threading
+import uuid
+from typing import Any, Mapping, Sequence
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+from core.infra.media.ffmpeg import (
+    CliProgressBar as _CliProgressBar,
+    ExportCancelledError,
+    check_cancelled,
+    is_signal_exit,
+    register_subprocess,
+    register_temp_file,
+    terminate_process,
+    unregister_subprocess,
+    unregister_temp_file,
+)
 
 
 # Each role lists faces from the most to the least preferred; the first installed one is used.
@@ -284,23 +298,30 @@ def build_export_command(
     ]
 
 
-def export_three_by_four_video(
+def render_three_by_four_to_temp(
     source_path: str | os.PathLike[str],
-    output_path: str | os.PathLike[str] | None,
+    temp_output_path: str | os.PathLike[str],
     script_data: Mapping[str, Any] | None,
     *,
     font_path: str | os.PathLike[str] | None = None,
     font_ttc_index: int = 0,
     quality_level: int = 86,
     panel: PanelOptions | Mapping[str, Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Add static 3:4 panels to an already-rendered landscape master."""
+    """Render the 3:4 static-panel video from *source_path* into *temp_output_path*.
+
+    Does NOT replace any final destination file; caller owns verification,
+    atomic commit, and cleanup of *temp_output_path* after this function returns.
+    On failure or cancellation, *temp_output_path* is cleaned up automatically.
+    """
+    check_cancelled(cancel_event)
     options = panel if isinstance(panel, PanelOptions) else PanelOptions.from_mapping(panel)
     source = Path(source_path)
-    destination = Path(output_path) if output_path is not None else derive_output_path(source)
+    temporary_output = Path(temp_output_path)
     if not source.is_file():
         raise FileNotFoundError(f"横屏母版不存在: {source}")
-    if source.resolve() == destination.resolve():
+    if source.resolve() == temporary_output.resolve():
         raise ValueError("3:4输出路径不能覆盖横屏母版")
 
     ffmpeg_path = shutil.which("ffmpeg")
@@ -311,40 +332,47 @@ def export_three_by_four_video(
     metadata = _probe_video_metadata(source, ffprobe_path)
     layout = calculate_layout(metadata.width, metadata.height, options.top_share)
     title, subtitle, bottom = select_panel_copy(script_data, options)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_output.parent.mkdir(parents=True, exist_ok=True)
+    temporary_output.unlink(missing_ok=True)
+    register_temp_file(temporary_output)
 
-    temporary_output = destination.with_name(f".{destination.stem}.tmp{destination.suffix or '.mp4'}")
-    with tempfile.TemporaryDirectory(prefix="aigc-video-3x4-") as temporary_dir:
-        background_path = Path(temporary_dir) / "background.png"
-        _render_static_background(
-            background_path,
-            layout,
-            title,
-            subtitle,
-            font_path=Path(font_path) if font_path else None,
-            font_ttc_index=int(font_ttc_index or 0),
-            panel=options,
-            bottom_text=bottom,
-        )
-        blurred = options.theme == "blur"
-        hardware_command = build_export_command(
-            ffmpeg_path=ffmpeg_path,
-            source_path=source,
-            background_path=background_path,
-            output_path=temporary_output,
-            layout=layout,
-            quality_level=quality_level,
-            hardware=True,
-            blurred_background=blurred,
-        )
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix="aigc-video-3x4-") as temporary_dir:
+            background_path = Path(temporary_dir) / "background.png"
+            _render_static_background(
+                background_path,
+                layout,
+                title,
+                subtitle,
+                font_path=Path(font_path) if font_path else None,
+                font_ttc_index=int(font_ttc_index or 0),
+                panel=options,
+                bottom_text=bottom,
+            )
+            check_cancelled(cancel_event)
+            blurred = options.theme == "blur"
+            hardware_command = build_export_command(
+                ffmpeg_path=ffmpeg_path,
+                source_path=source,
+                background_path=background_path,
+                output_path=temporary_output,
+                layout=layout,
+                quality_level=quality_level,
+                hardware=True,
+                blurred_background=blurred,
+            )
             try:
                 _run_export_command(
                     hardware_command,
                     metadata.duration,
                     label="生成3:4贴片版（硬件高质量编码）",
+                    cancel_event=cancel_event,
                 )
+            except ExportCancelledError:
+                raise
             except subprocess.CalledProcessError as hardware_error:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ExportCancelledError("3:4 贴片版导出已取消") from hardware_error
                 temporary_output.unlink(missing_ok=True)
                 print("⚠️ 硬件编码不可用，切换软件高质量编码…")
                 software_command = build_export_command(
@@ -362,7 +390,10 @@ def export_three_by_four_video(
                         software_command,
                         metadata.duration,
                         label="生成3:4贴片版（软件高质量编码）",
+                        cancel_event=cancel_event,
                     )
+                except ExportCancelledError:
+                    raise
                 except subprocess.CalledProcessError as software_error:
                     hardware_detail = _process_error_detail(hardware_error)
                     software_detail = _process_error_detail(software_error)
@@ -371,10 +402,57 @@ def export_three_by_four_video(
                         f"硬件编码: {hardware_detail}; 软件编码: {software_detail}"
                     ) from software_error
 
+            check_cancelled(cancel_event)
             if not temporary_output.is_file():
                 raise RuntimeError("3:4贴片版编码完成但未生成输出文件")
-            os.replace(temporary_output, destination)
-        finally:
+    except BaseException:
+        unregister_temp_file(temporary_output)
+        with suppress(OSError):
+            temporary_output.unlink(missing_ok=True)
+        raise
+
+    return temporary_output
+
+
+def export_three_by_four_video(
+    source_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str] | None,
+    script_data: Mapping[str, Any] | None,
+    *,
+    font_path: str | os.PathLike[str] | None = None,
+    font_ttc_index: int = 0,
+    quality_level: int = 86,
+    panel: PanelOptions | Mapping[str, Any] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Add static 3:4 panels to an already-rendered landscape master."""
+    check_cancelled(cancel_event)
+    source = Path(source_path)
+    destination = Path(output_path) if output_path is not None else derive_output_path(source)
+    if not source.is_file():
+        raise FileNotFoundError(f"横屏母版不存在: {source}")
+    if source.resolve() == destination.resolve():
+        raise ValueError("3:4输出路径不能覆盖横屏母版")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    job_id = uuid.uuid4().hex[:8]
+    temporary_output = destination.with_name(f".{destination.stem}.{job_id}.tmp{destination.suffix or '.mp4'}")
+    try:
+        render_three_by_four_to_temp(
+            source,
+            temporary_output,
+            script_data,
+            font_path=font_path,
+            font_ttc_index=font_ttc_index,
+            quality_level=quality_level,
+            panel=panel,
+            cancel_event=cancel_event,
+        )
+        check_cancelled(cancel_event)
+        os.replace(temporary_output, destination)
+    finally:
+        unregister_temp_file(temporary_output)
+        with suppress(OSError):
             temporary_output.unlink(missing_ok=True)
 
     return destination
@@ -819,48 +897,14 @@ def _encoder_args(quality_level: int, *, hardware: bool) -> list[str]:
     return ["-c:v", "libx264", "-preset", "fast", "-crf", str(crf)]
 
 
-class _CliProgressBar:
-    def __init__(
-        self,
-        total_seconds: float,
-        *,
-        label: str = "生成3:4贴片版",
-        stream: TextIO | None = None,
-        width: int = 28,
-    ) -> None:
-        self.total_seconds = max(0.001, float(total_seconds))
-        self.label = label
-        self.stream = stream or sys.stdout
-        self.width = max(10, int(width))
-        self._last_percent = -1
-        self.update(0.0)
-
-    def update(self, completed_seconds: float) -> None:
-        completed = max(0.0, min(float(completed_seconds), self.total_seconds))
-        ratio = completed / self.total_seconds
-        percent = min(100, int(ratio * 100))
-        if percent == self._last_percent:
-            return
-        self._last_percent = percent
-        filled = min(self.width, int(round(ratio * self.width)))
-        bar = "█" * filled + "·" * (self.width - filled)
-        self.stream.write(
-            f"\r🎞️ {self.label} [{bar}] {percent:3d}% "
-            f"{_format_clock(completed)}/{_format_clock(self.total_seconds)}"
-        )
-        self.stream.flush()
-
-    def finish(self) -> None:
-        self.update(self.total_seconds)
-        self.stream.write("\n")
-        self.stream.flush()
-
-    def abort(self) -> None:
-        self.stream.write("\n")
-        self.stream.flush()
-
-
-def _run_export_command(command: list[str], total_duration: float, *, label: str) -> None:
+def _run_export_command(
+    command: list[str],
+    total_duration: float,
+    *,
+    label: str,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    check_cancelled(cancel_event)
     progress = _CliProgressBar(total_duration, label=label)
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as error_file:
         process = subprocess.Popen(
@@ -872,12 +916,40 @@ def _run_export_command(command: list[str], total_duration: float, *, label: str
             encoding="utf-8",
             errors="replace",
         )
+        register_subprocess(process)
         assert process.stdout is not None
-        for raw_line in process.stdout:
-            completed_seconds = _parse_progress_seconds(raw_line.strip())
-            if completed_seconds is not None:
-                progress.update(completed_seconds)
-        return_code = process.wait()
+
+        def _drain_progress() -> None:
+            try:
+                for raw_line in process.stdout:
+                    progress.feed_line(raw_line)
+            except ValueError:
+                pass
+
+        reader = threading.Thread(target=_drain_progress, daemon=True)
+        reader.start()
+        try:
+            while process.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    terminate_process(process)
+                    progress.abort()
+                    raise ExportCancelledError("3:4 贴片版导出已取消")
+                reader.join(timeout=0.05)
+
+            return_code = process.wait()
+            reader.join(timeout=2.0)
+        finally:
+            unregister_subprocess(process)
+            if process.poll() is None:
+                terminate_process(process)
+            with suppress(Exception):
+                process.stdout.close()
+            reader.join(timeout=1.0)
+
+        if is_signal_exit(return_code, cancel_event):
+            progress.abort()
+            raise ExportCancelledError("3:4 贴片版导出已取消")
+
         if return_code == 0:
             progress.finish()
             return
@@ -890,30 +962,6 @@ def _run_export_command(command: list[str], total_duration: float, *, label: str
             command,
             stderr=detail,
         )
-
-
-def _parse_progress_seconds(line: str) -> float | None:
-    key, separator, value = line.partition("=")
-    if not separator:
-        return None
-    try:
-        if key in {"out_time_us", "out_time_ms"}:
-            return float(value) / 1_000_000
-        if key == "out_time":
-            hours, minutes, seconds = value.split(":", 2)
-            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    except (TypeError, ValueError):
-        return None
-    return None
-
-
-def _format_clock(seconds: float) -> str:
-    total = max(0, int(round(seconds)))
-    hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours:
-        return f"{hours:d}:{minutes:02d}:{secs:02d}"
-    return f"{minutes:02d}:{secs:02d}"
 
 
 def _process_error_detail(exc: subprocess.CalledProcessError) -> str:
@@ -976,6 +1024,7 @@ __all__ = [
     "derive_output_path",
     "export_three_by_four_video",
     "render_layout_preview",
+    "render_three_by_four_to_temp",
     "select_cover_copy",
     "select_panel_copy",
 ]

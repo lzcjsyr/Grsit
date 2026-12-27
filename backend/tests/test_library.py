@@ -251,7 +251,7 @@ class LibraryTests(unittest.TestCase):
         self.create("image_styles", "custom_image", "CUSTOM IMAGE STYLE")
         self.create("cover_styles", "custom_cover", "CUSTOM COVER STYLE")
         self.create("image_templates", "custom_template", {"label": "Custom", "description": "Custom", "template": "CUSTOM IMAGE TEMPLATE {summary} {segment} {style_block}"})
-        self.save("templates", "step6_cover.md", "CUSTOM COVER TEMPLATE {cover_title} {cover_subtitle} {style_block}")
+        self.save("templates", "step6_cover.md", "CUSTOM COVER TEMPLATE {cover_title} {cover_subtitle} {style_block} {summary}")
         project = self.engine / "output/test"
         for folder in ["text", "images", ".studio"]: (project / folder).mkdir(parents=True)
         raw = {"source_name": "Test", "content": "Test narration.", "video_titles": ["Title"], "cover_titles": ["Cover"], "cover_subtitles": ["Subtitle"], "golden_quotes": []}
@@ -290,6 +290,7 @@ for step in ['4','6']:
 assert captured['summary']=='CUSTOM SUMMARY RULE',captured
 assert 'CUSTOM IMAGE TEMPLATE' in captured['image'] and 'CUSTOM IMAGE STYLE' in captured['image'],captured
 assert 'CUSTOM COVER TEMPLATE' in captured['cover'] and 'CUSTOM COVER STYLE' in captured['cover'],captured
+assert '测试内容的完整小结。' in captured['cover'],captured
 '''
         result = subprocess.run([sys.executable, "-c", probe, str(self.engine), str(DESKTOP / "backend"), str(project)], capture_output=True, text=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])

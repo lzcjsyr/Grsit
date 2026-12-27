@@ -112,6 +112,22 @@ class AgentConnectionTests(unittest.TestCase):
         claude = {"agent": "claude", "context": context}
         self.assertEqual(arguments(claude), ["--append-system-prompt-file", context, "--permission-mode", "auto"])
 
+    def test_native_effort_is_forwarded_in_each_background_mode(self):
+        cwd = Path(tempfile.gettempdir()).resolve()
+        for agent, level in (("codex", "xhigh"), ("claude", "high"), ("agy", "medium"), ("codebuddy", "minimal")):
+            for step in ("1", "4", "5", "6"):
+                with self.subTest(agent=agent, step=step):
+                    launch = {"agent": agent, "step": step, "cwd": str(cwd), "context": str(cwd / "context.md")}
+                    overrides = {**launch, "agent_effort": level}
+                    baseline = arguments(launch, prompt="Do the work", max_turns=10)
+                    actual = arguments(overrides, prompt="Do the work", max_turns=10)
+                    expected = (["-c", f'model_reasoning_effort="{level}"'] if agent == "codex" else [f"--effort={level}"])
+                    idx = actual.index(expected[0])
+                    self.assertEqual(actual[idx:idx + len(expected)], expected)
+                    self.assertEqual(actual[:idx] + actual[idx + len(expected):], baseline)
+                    self.assertEqual(arguments({**launch, "agent_effort": ""}, prompt="Do the work", max_turns=10), baseline)
+                    self.assertEqual(arguments(overrides), arguments(launch))
+
     def test_production_templates_are_system_prompts_with_no_interactive_kickoff(self):
         project = Path(tempfile.gettempdir()).resolve() / "a project with spaces"
         context = str(project / "context.md")

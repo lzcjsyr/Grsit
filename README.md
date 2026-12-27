@@ -41,11 +41,13 @@ The tab lists exactly which keys the open project needs for the whole production
 
 ### Local Agents
 
-Install and configure Claude Code (`claude`), AGY (`agy`), or CodeBuddy Code (`codebuddy`) on this computer. In **Settings → Local Agents**, check each CLI's installation and sign-in and choose a project default. Override it under the corresponding step in **Settings → Production**. Grist starts the selected CLI in the task's working directory with the instructions from **Skills & templates**. The CLI uses its local configuration. The app's API keys are for the separate production services, such as the content summary, voice, and image generation.
+Install and configure Claude Code (`claude`), AGY (`agy`), CodeBuddy Code (`codebuddy`), or Codex CLI (`codex`) on this computer. In **Settings → Local Agents**, check each CLI's installation and sign-in and choose a project default. Override it under the corresponding step in **Settings → Production**. Grist starts the selected CLI in the task's working directory with the instructions from **Skills & templates**. The CLI uses its local configuration by default. The app's API keys are for the separate production services, such as the content summary, voice, and image generation.
 
 ### Grist CLI
 
 Grist includes the CLI. Select **Install Command-Line Tool…** in the macOS app menu to add the launcher. Use `grist schema STEP` to find the relevant library group, `grist library GROUP [ITEM]` to compare skills or preview a style, and `grist assets list PROJECT --absolute` to locate saved deliverables. Run `grist guide` for the full workflow. [CLI guide](backend/cli-guide.md)
+
+For background Writing, Motion, Agent Assembly, and HTML Covers, pass `--agent-effort LEVEL` to `grist step run`, for example `grist step run PROJECT assembly --mode agent --agent codex --agent-effort high --wait`. Choose a level supported by the selected Agent and model. Use `stepN.agent_effort` in `--params` for a pipeline run or `grist config PROJECT --set FILE` to save it. [Agent and effort selection](backend/cli-guide.md#选择-agent-和思考强度)
 
 For Agent Assembly and HTML Covers, use `grist step run PROJECT STEP --mode agent --revise --instructions-file brief.md --wait` to apply a specific brief to a copy of the latest edit or design. Use `--params` to scope a cover revision to selected aspect ratios. [Revision workflow](backend/cli-guide.md#按意见修订剪辑和封面)
 
@@ -151,7 +153,7 @@ See [GUI_DESIGN_REVIEW.md](GUI_DESIGN_REVIEW.md) and [IMPLEMENTATION_REVIEW.md](
 
 ### 本机 Agent
 
-在本机安装并配置 Claude Code（`claude`）、AGY（`agy`）或 CodeBuddy Code（`codebuddy`）。在 **设置 → 本机 Agent** 中可以检查安装和登录状态，并为项目选择默认 Agent。写作、动画、剪辑和代码封面的 Agent 可在 **设置 → 制作** 的对应步骤单独指定。万物成片在任务对应的工作目录启动 CLI，并提供「技能与模板」中的任务说明。CLI 使用自己的本机配置。应用中的 API 密钥用于内容小结、配音和图像生成等生产服务。
+在本机安装并配置 Claude Code（`claude`）、AGY（`agy`）、CodeBuddy Code（`codebuddy`）或 Codex CLI（`codex`）。在 **设置 → 本机 Agent** 中可以检查安装和登录状态，并为项目选择默认 Agent。写作、动画、剪辑和代码封面的 Agent 可在 **设置 → 制作** 的对应步骤单独指定。万物成片在任务对应的工作目录启动 CLI，并提供「技能与模板」中的任务说明。CLI 默认使用自己的本机配置。应用中的 API 密钥用于内容小结、配音和图像生成等生产服务。
 
 
 ## 文件保存在哪里
@@ -248,7 +250,7 @@ Windows 指南包含 NVIDIA NVENC、Intel QSV、AMD AMF 的驱动检查和短片
 
 “设置 → 制作设置”中，语音合成模型可选择 `seed-tts-2.0-standard`（标准版）或 `seed-tts-2.0-expressive`（表现力增强版）。默认音色为 `S_MKj17k802`。填写音色 ID 和便于辨认的名称，点击“保存音色”，即可在本机所有项目中复用；再次保存相同 ID 会更新名称。音色库保存在应用资料目录的 `voices.json`，应用重启后仍可使用。选择音色后，点击“保存设置”才应用到当前项目。
 
-火山引擎生图预设为 `doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-260128`、`doubao-seedream-5-0-flash-260915`；Google API 与 ADC 均提供 `gemini-nano-banana-2.1` 和 `gemini-3.1-flash-image`。分段配图和 API 封面共用这些选项，均可选“自定义”输入其他模型 ID，已有自定义配置不会被列表覆盖。
+火山引擎生图预设为 `doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-260128`、`doubao-seedream-5-0-flash-260915`；Google API 提供 `gemini-nano-banana-2.1` 和 `gemini-3.1-flash-image`，ADC 另提供并默认使用 `gemini-nano-banana-3`（Vertex AI v1beta1 + global，不接受 temperature / top_p）。分段配图和 API 封面共用这些选项，均可选“自定义”输入其他模型 ID，已有自定义配置不会被列表覆盖。
 
 `google_adc` 使用本机的 Google Cloud 登录（ADC）。先运行 `gcloud auth application-default login`，必要时用 `gcloud auth application-default set-quota-project PROJECT_ID` 指定配额项目，再用 `python scripts/verify_google_adc.py` 一次确认凭据、项目、区域和模型都可用；加 `--no-generate` 只验证不出图。默认区域为 `global`（可用 `GOOGLE_CLOUD_LOCATION` 覆盖），多数新模型在 `us-central1` 已不可用。每次成功出图会按模型与 1K/2K/4K 档位记一次单价，进程内累计结果由 `core.infra.ai.image_cost.cost_summary()` 给出。
 
@@ -301,6 +303,8 @@ grist assets list "一杯茶的时间" --absolute
 项目创建后使用返回的 ID。用 `grist schema STEP` 查字段和适用的资源组，用 `grist library writing_skills`、`grist library image_styles` 等比较候选。追加条目 ID（例如 `grist library cover_styles cover01`）可预览完整定义。技能可加 `--file` 查看包内文本，动画风格会列出调色板和参考文件路径。
 
 用 `grist config PROJECT --set settings.json` 保存选择，或用 `grist step run PROJECT visuals --segments 1 --params visual.json --wait` 做单段试样。`grist assets list PROJECT --absolute` 给出已保存的文稿、配音、画面、成片、封面和 HTML 预览等绝对路径。完整流程和资源组与设置字段的对应关系可用 `grist guide` 查询。[CLI 使用手册](backend/cli-guide.md)
+
+后台写作、动画、Agent 剪辑和 HTML 封面可以用 `--agent-effort LEVEL` 指定思考强度，例如 `grist step run PROJECT assembly --mode agent --agent codex --agent-effort high --wait`。档位按所选 Agent 和模型填写。批量运行可用 `--params` 按步骤设置 `stepN.agent_effort`，也可用 `grist config PROJECT --set FILE` 保存。[查档位与配置示例](backend/cli-guide.md#选择-agent-和思考强度)
 
 第 5 步 Agent 剪辑和第 6 步 HTML 封面支持定向修订。用 `grist step run PROJECT STEP --mode agent --revise --instructions-file brief.md --wait` 在上一版副本上修改。简短意见也可用 `--instructions`，封面可通过 `--params` 限定比例和数量。[定向修订示例](backend/cli-guide.md#按意见修订剪辑和封面)
 
